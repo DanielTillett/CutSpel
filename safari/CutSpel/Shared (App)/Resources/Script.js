@@ -1,4 +1,4 @@
-function show(platform, enabled, useSettingsInsteadOfPreferences) {
+globalThis.show = function show(platform, enabled, useSettingsInsteadOfPreferences) {
     document.body.classList.add(`platform-${platform}`);
 
     if (useSettingsInsteadOfPreferences) {

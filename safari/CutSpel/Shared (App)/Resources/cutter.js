@@ -24,7 +24,7 @@
 	const WORD_BRANCH = `(${WORD_CLASS}+(?:['’]${WORD_CLASS}+)*)`;
 	const URL_BRANCH = "https?:\\/\\/[^\\s<>\"`]+|\\bwww\\.[^\\s<>\"`]+";
 	const DOMAIN_OR_FILE_BRANCH =
-		`(?<![\\p{L}\\p{N}_.-])(?:[A-Za-z0-9-]{1,63}\\.){1,6}(?:${EXT_OR_TLD})(?:\\/[^\\s<>\"\`]*)?(?![\\p{L}\\p{N}_-])`;
+		`(?<![\\p{L}\\p{N}_.-])(?:[A-Za-z0-9-]{1,63}\\.){1,6}(?:${EXT_OR_TLD})(?:\\/[^\\s<>"\`]*)?(?![\\p{L}\\p{N}_-])`;
 	// Bounded local-part (<=64 chars) anchored to prevent quadratic backtracking on long punctuation runs.
 	const EMAIL_BRANCH =
 		"(?<![\\p{L}\\p{N}._+'-])[\\p{L}\\p{N}._+'-]{1,64}@[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)+";
@@ -191,7 +191,6 @@
 				return null;
 			}
 			let cut = dict.get(lowerKey);
-			let possessiveFallback = false;
 
 			if (
 				cut === undefined &&
@@ -201,7 +200,6 @@
 				const stemCut = dict.get(lowerKey.slice(0, -2));
 				if (stemCut !== undefined) {
 					cut = stemCut + "'s";
-					possessiveFallback = true;
 				}
 			}
 

@@ -90,7 +90,7 @@ export function buildSafariManifest(chromeManifest, { platform = "macos" } = {})
 	}
 	if (platform === "ios") {
 		sf.action = {
-			...(sf.action || {}),
+			...sf.action,
 			default_popup: "popup.html",
 		};
 	}

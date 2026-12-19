@@ -96,7 +96,7 @@ function loadPopupHarness({ activeTab = { id: 10, url: "https://example.com/news
 	const createdTabs = [];
 	let closed = false;
 	let mockStatus = { ok: true, tabId: activeTab.id, cut: false, count: 0, url: activeTab.url, restricted: false };
-	let toggleHandler = async (msg) => {
+	let toggleHandler = async () => {
 		mockStatus = { ...mockStatus, ok: true, cut: !mockStatus.cut, count: !mockStatus.cut ? 12 : 0 };
 		return mockStatus;
 	};

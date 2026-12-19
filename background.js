@@ -909,7 +909,7 @@ if (typeof importScripts === "function") {
 
 			return enqueueTab(tabId, async () => {
 				const state = await loadTabState(tabId);
-				const frames = { ...(state.frames || {}) };
+				const frames = { ...state.frames };
 
 				if (frameId === 0) {
 					const topChanged =
@@ -1014,7 +1014,7 @@ if (typeof importScripts === "function") {
 							state.frames = {};
 						} else {
 							state.frames = {
-								...(state.frames || {}),
+								...state.frames,
 								0: {
 									docId: state.topDocId,
 									count: ping.count || 0,

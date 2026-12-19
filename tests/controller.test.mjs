@@ -594,7 +594,7 @@ test("page overwrite (you -> u -> update) is not corrupted as streamed append, w
 });
 
 test("hyperlink with string .host inside <code> stays excluded, moving cut node into editable restores it, and Auto skips <html translate=no>", async () => {
-	const { controller, doc, observers, storageData } = loadController();
+	const { controller, doc, observers } = loadController();
 
 	const code = doc.createElement("CODE");
 	const link = doc.createElement("A");

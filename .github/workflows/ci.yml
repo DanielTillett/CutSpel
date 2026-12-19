@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify dictionary & generated words.js
+        run: node scripts/build-words.mjs --check
+
+      - name: Run unit test suite
+        run: node --test tests/*.test.mjs
+
+      - name: Run performance & ReDoS benchmark
+        run: node tests/benchmark.mjs
+
+      - name: Build Chrome & Firefox distributions
+        run: node scripts/build-dist.mjs
+
+      - name: Lint Firefox extension package (AMO compliance)
+        run: npx --yes web-ext lint --source-dir dist/firefox --warnings-as-errors
+
+      - name: Run real Chrome extension E2E smoke test
+        run: xvfb-run --auto-servernum node tests/e2e-chrome.mjs

@@ -1,0 +1,435 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "..");
+
+function createMockChrome({
+	initialLocal = {},
+	hasAllSites = false,
+	failNextRegister = false,
+	restrictedTabs = new Set(),
+} = {}) {
+	const local = { ...initialLocal };
+	const session = {};
+	const registeredScripts = new Map();
+	const actionState = new Map();
+	const executedScripts = [];
+	const menuState = new Map();
+	let registerShouldFail = failNextRegister;
+
+	const chromeApi = {
+		runtime: {
+			lastError: null,
+			onInstalled: { addListener() {} },
+			onStartup: { addListener() {} },
+			onMessage: { addListener() {} },
+		},
+		permissions: {
+			contains: async () => hasAllSites,
+			onRemoved: { addListener() {} },
+		},
+		storage: {
+			local: {
+				get: async (keys) => {
+					const out = {};
+					for (const k of Array.isArray(keys) ? keys : [keys]) {
+						if (k in local) out[k] = local[k];
+					}
+					return out;
+				},
+				set: async (obj) => {
+					Object.assign(local, obj);
+				},
+				remove: async (keys) => {
+					for (const k of Array.isArray(keys) ? keys : [keys]) {
+						delete local[k];
+					}
+				},
+			},
+			session: {
+				get: async (key) => {
+					if (key === null || key === undefined) {
+						return { ...session };
+					}
+					return key in session ? { [key]: session[key] } : {};
+				},
+				set: async (obj) => Object.assign(session, obj),
+				remove: async (key) => delete session[key],
+			},
+			onChanged: { addListener() {} },
+		},
+		scripting: {
+			getRegisteredContentScripts: async ({ ids }) =>
+				ids.map((id) => registeredScripts.get(id)).filter(Boolean),
+			registerContentScripts: async (scripts) => {
+				if (registerShouldFail) {
+					registerShouldFail = false;
+					throw new Error("Transient registration failure");
+				}
+				for (const s of scripts) {
+					if (registeredScripts.has(s.id)) {
+						throw new Error("Duplicate script ID");
+					}
+					registeredScripts.set(s.id, structuredClone(s));
+				}
+			},
+			updateContentScripts: async (scripts) => {
+				for (const s of scripts) {
+					registeredScripts.set(s.id, structuredClone(s));
+				}
+			},
+			unregisterContentScripts: async ({ ids }) => {
+				for (const id of ids) registeredScripts.delete(id);
+			},
+			executeScript: async (injection) => {
+				if (restrictedTabs.has(injection.target.tabId)) {
+					throw new Error("Cannot access a chrome:// URL");
+				}
+				executedScripts.push(injection);
+				return [];
+			},
+		},
+		action: {
+			setIcon: async ({ tabId, path: iconPath }) => {
+				const cur = actionState.get(tabId) || {};
+				actionState.set(tabId, { ...cur, icon: iconPath });
+			},
+			setBadgeText: async ({ tabId, text }) => {
+				const cur = actionState.get(tabId) || {};
+				actionState.set(tabId, { ...cur, badge: text });
+			},
+			setBadgeBackgroundColor: async ({ tabId, color }) => {
+				const cur = actionState.get(tabId) || {};
+				actionState.set(tabId, { ...cur, badgeBg: color });
+			},
+			setBadgeTextColor: async ({ tabId, color }) => {
+				const cur = actionState.get(tabId) || {};
+				actionState.set(tabId, { ...cur, badgeColor: color });
+			},
+			setTitle: async ({ tabId, title }) => {
+				const cur = actionState.get(tabId) || {};
+				actionState.set(tabId, { ...cur, title });
+			},
+			onClicked: { addListener() {} },
+		},
+		tabs: {
+			sendMessage: async () => {
+				throw new Error("Receiving end does not exist");
+			},
+			query: async () => [{ id: 1, active: true, url: "https://news.ycombinator.com/" }],
+			onUpdated: { addListener() {} },
+			onRemoved: { addListener() {} },
+			onReplaced: { addListener() {} },
+			onActivated: { addListener() {} },
+		},
+		windows: {
+			onFocusChanged: { addListener() {} },
+		},
+		contextMenus: {
+			removeAll: (cb) => {
+				menuState.clear();
+				if (cb) cb();
+			},
+			create: (props, cb) => {
+				menuState.set(props.id, { ...props });
+				if (cb) cb();
+			},
+			update: (id, props, cb) => {
+				const cur = menuState.get(id) || {};
+				menuState.set(id, { ...cur, ...props });
+				if (cb) cb();
+			},
+			onClicked: { addListener() {} },
+		},
+	};
+
+	return { chromeApi, local, session, registeredScripts, actionState, executedScripts, menuState };
+}
+
+function loadSW(opts) {
+	const ctx = { URL, Promise, Date, Map, Set, Object, Array, Number, Boolean, String, Math, RegExp };
+	vm.runInNewContext(fs.readFileSync(path.join(ROOT, "lib/hosts.js"), "utf8"), ctx);
+	vm.runInNewContext(fs.readFileSync(path.join(ROOT, "background.js"), "utf8"), ctx);
+	const mock = createMockChrome(opts);
+	const sw = ctx.__CUTSPEL_CREATE_SW(mock.chromeApi, ctx.__CUTSPEL_HOSTS);
+	return { sw, hostsLib: ctx.__CUTSPEL_HOSTS, ...mock };
+}
+
+test("lib/hosts.js enforces label-boundary matching and rejects spoofed google domains", () => {
+	const { hostsLib } = loadSW();
+	const list = ["google.*", "docs.example.com"];
+
+	assert.equal(hostsLib.matchesExcludedHost("google.com", list), true);
+	assert.equal(hostsLib.matchesExcludedHost("www.google.com.au", list), true);
+	assert.equal(hostsLib.matchesExcludedHost("mail.google.co.uk", list), true);
+	assert.equal(hostsLib.matchesExcludedHost("google.de", list), true);
+	// Must NEVER match spoofed domains
+	assert.equal(hostsLib.matchesExcludedHost("google.evil.example", list), false);
+	assert.equal(hostsLib.matchesExcludedHost("notgoogle.com", list), false);
+
+	assert.equal(hostsLib.matchesExcludedHost("docs.example.com", list), true);
+	assert.equal(hostsLib.matchesExcludedHost("sub.docs.example.com", list), true);
+	assert.equal(hostsLib.matchesExcludedHost("example.com", list), false);
+	assert.equal(hostsLib.matchesExcludedHost("fakedocs.example.com", list), false);
+
+	assert.equal(hostsLib.normalizeHostPattern("https://Example.COM/foo?bar=1"), "example.com");
+	assert.equal(hostsLib.normalizeHostPattern("http://localhost:3000/app"), "localhost");
+	assert.equal(hostsLib.normalizeHostPattern("http://127.0.0.1:8080/"), "127.0.0.1");
+	assert.equal(hostsLib.normalizeHostPattern("not a valid host!"), null);
+
+	// localhost and IPv4 must NOT emit invalid wildcard subdomain patterns (*://*.127.0.0.1/*)
+	const ipMatches = hostsLib.buildExcludeMatches(["localhost", "127.0.0.1", "example.com"]);
+	assert.ok(ipMatches.includes("*://localhost/*"));
+	assert.ok(!ipMatches.includes("*://*.localhost/*"));
+	assert.ok(ipMatches.includes("*://127.0.0.1/*"));
+	assert.ok(!ipMatches.includes("*://*.127.0.0.1/*"));
+	assert.ok(ipMatches.includes("*://*.example.com/*"));
+});
+
+test("onInstalled migrates legacy cutspel_basic and respects uppercase legacy OFF runmode", async () => {
+	const { sw, local } = loadSW({
+		initialLocal: {
+			cutspel_basic: "-1",
+			cutspel_runmode: "OFF",
+			cutspel_words: [["the", "th", true]],
+		},
+		hasAllSites: true,
+	});
+
+	await sw.handleInstalled({ reason: "update" });
+
+	assert.equal(local.cutspel_mode, "advanced");
+	assert.equal(local.cutspel_auto, false); // respected legacy OFF!
+	assert.equal(local.cutspel_show_badge, true);
+	assert.deepEqual(local.cutspel_excluded_hosts, ["google.*"]);
+	assert.equal("cutspel_words" in local, false);
+	assert.equal("cutspel_runmode" in local, false);
+	assert.equal("cutspel_basic" in local, false);
+});
+
+test("syncAutoScript serializes concurrent calls without Duplicate script ID and recovers from errors", async () => {
+	const { sw, registeredScripts } = loadSW({
+		initialLocal: { cutspel_auto: true, cutspel_excluded_hosts: ["google.*"] },
+		hasAllSites: true,
+		failNextRegister: true,
+	});
+
+	// First fails transiently; second & third run concurrently and must succeed without poisoning queue
+	await Promise.all([sw.syncAutoScript(), sw.syncAutoScript(), sw.syncAutoScript()]);
+
+	const script = registeredScripts.get("cutspel-auto");
+	assert.ok(script, "cutspel-auto should be registered after recovery");
+	assert.equal(script.allFrames, true);
+	assert.equal(script.matchOriginAsFallback, true);
+	assert.ok(script.excludeMatches.includes("*://google.com.au/*"));
+});
+
+test("multi-frame reports aggregate without races, ignore prerender, and format badges cleanly", async () => {
+	const { sw, actionState } = loadSW({
+		initialLocal: { cutspel_show_badge: true },
+	});
+
+	// Simultaneous reports from frame 0, child frame 5, and a prerendered frame 9
+	await Promise.all([
+		sw.handleStateReport(
+			{ action: "cutspel_state", cut: true, count: 1200, source: "manual" },
+			{ tab: { id: 7 }, frameId: 0, documentId: "doc-top", documentLifecycle: "active" }
+		),
+		sw.handleStateReport(
+			{ action: "cutspel_state", cut: true, count: 40, source: "manual" },
+			{ tab: { id: 7 }, frameId: 5, documentId: "doc-child", documentLifecycle: "active" }
+		),
+		sw.handleStateReport(
+			{ action: "cutspel_state", cut: true, count: 9999, source: "auto" },
+			{ tab: { id: 7 }, frameId: 9, documentId: "doc-pre", documentLifecycle: "prerender" }
+		),
+	]);
+
+	const ui = actionState.get(7);
+	assert.deepEqual(structuredClone(ui.icon), { 16: "ON16.png", 32: "ON32.png" });
+	assert.equal(ui.badge, "1.2k"); // 1240 -> 1.2k (prerendered 9999 ignored!)
+	assert.equal(ui.title, "CutSpel: 1,240 words cut — click to restore");
+
+	// Disabling badge hides badge text immediately while keeping icon & tooltip
+	sw.handleStorageChanged({ cutspel_show_badge: { newValue: false } }, "local");
+	await new Promise((r) => setTimeout(r, 10));
+	assert.equal(actionState.get(7).badge, "");
+	assert.deepEqual(structuredClone(actionState.get(7).icon), { 16: "ON16.png", 32: "ON32.png" });
+});
+
+test("manual action click injects without matchOriginAsFallback and handles restricted pages cleanly", async () => {
+	const { sw, executedScripts, actionState } = loadSW({
+		initialLocal: { cutspel_mode: "advanced" },
+		restrictedTabs: new Set([99]),
+	});
+
+	await sw.handleActionClick({ id: 42 });
+	assert.equal(executedScripts.length, 2);
+	assert.deepEqual(structuredClone(executedScripts[0].target), { tabId: 42, allFrames: true });
+	assert.equal("matchOriginAsFallback" in executedScripts[0], false);
+	assert.deepEqual(structuredClone(executedScripts[1].args.slice(0, 2)), [true, "advanced"]);
+
+	// Second click sets explicit desired=false
+	await sw.handleActionClick({ id: 42 });
+	assert.deepEqual(structuredClone(executedScripts[3].args.slice(0, 2)), [false, "advanced"]);
+
+	// Restricted chrome:// page sets helpful tooltip without throwing
+	await sw.handleActionClick({ id: 99 });
+	assert.equal(actionState.get(99).title, "CutSpel cannot run on this browser page");
+});
+
+test("context menu toggles exact hostname and removes matching wildcard google.*", async () => {
+	const { sw, local } = loadSW({
+		initialLocal: { cutspel_excluded_hosts: ["google.*"] },
+	});
+
+	// Clicking on a Google AU page removes matching google.* pattern
+	await sw.handleContextMenuClick(
+		{ menuItemId: "cutspel-exclude-site" },
+		{ id: 1, url: "https://www.google.com.au/search?q=cutspel" }
+	);
+	assert.deepEqual(structuredClone(local.cutspel_excluded_hosts), []);
+
+	// Clicking on example.com adds example.com
+	await sw.handleContextMenuClick(
+		{ menuItemId: "cutspel-exclude-site" },
+		{ id: 1, url: "https://example.com/article" }
+	);
+	assert.deepEqual(structuredClone(local.cutspel_excluded_hosts), ["example.com"]);
+});
+
+test("navigation resets previous-document child counts, ignores stale pagehide, and badge toggle survives SW restart", async () => {
+	const { sw, session, actionState } = loadSW({
+		initialLocal: { cutspel_show_badge: true },
+	});
+
+	// Document 1 has frame 0 (2 words) + child frame 3 (5 words) = 7 words
+	await sw.handleStateReport(
+		{ action: "cutspel_state", cut: true, count: 2, source: "auto" },
+		{ tab: { id: 11 }, frameId: 0, documentId: "doc-1", documentLifecycle: "active" }
+	);
+	await sw.handleStateReport(
+		{ action: "cutspel_state", cut: true, count: 5, source: "auto" },
+		{ tab: { id: 11 }, frameId: 3, documentId: "doc-1-child", documentLifecycle: "active" }
+	);
+	assert.equal(actionState.get(11).badge, "7");
+
+	// Document 2 commits immediately with 1 word: must NOT keep doc-1's child count of 5!
+	await sw.handleStateReport(
+		{ action: "cutspel_state", cut: true, count: 1, source: "auto" },
+		{ tab: { id: 11 }, frameId: 0, documentId: "doc-2", documentLifecycle: "active" }
+	);
+	assert.equal(actionState.get(11).badge, "1");
+
+	// Late pagehide from doc-1 must NOT clear doc-2!
+	await sw.handleStateReport(
+		{ action: "cutspel_state", cut: false, count: 0, source: "auto" },
+		{ tab: { id: 11 }, frameId: 0, documentId: "doc-1", documentLifecycle: "active" }
+	);
+	assert.deepEqual(structuredClone(actionState.get(11).icon), { 16: "ON16.png", 32: "ON32.png" });
+	assert.equal(actionState.get(11).badge, "1");
+
+	// Simulate SW restart: preload persisted session entry for tab 22 not in memory
+	session.tab_22 = {
+		topDocId: "doc-22",
+		cut: true,
+		source: "manual",
+		frames: { 0: { docId: "doc-22", count: 88, updatedAt: Date.now() } },
+	};
+	sw.handleStorageChanged({ cutspel_show_badge: { newValue: false } }, "local");
+	await new Promise((r) => setTimeout(r, 15));
+	assert.equal(actionState.get(22).badge, "");
+	assert.deepEqual(structuredClone(actionState.get(22).icon), { 16: "ON16.png", 32: "ON32.png" });
+});
+
+test("child-first navigation report after pagehide is preserved when new top frame reports, and menu labels matching wildcard", async () => {
+	const { sw, actionState, menuState, chromeApi } = loadSW({
+		initialLocal: { cutspel_show_badge: true, cutspel_excluded_hosts: ["google.*"] },
+	});
+
+	// Old page (doc-1) had top + child, then fires pagehide
+	await sw.handleStateReport(
+		{ action: "cutspel_state", cut: true, count: 10, source: "auto" },
+		{ tab: { id: 33 }, frameId: 0, documentId: "doc-1", documentLifecycle: "active" }
+	);
+	await sw.handleStateReport(
+		{ action: "cutspel_state", cut: true, count: 5, source: "auto" },
+		{ tab: { id: 33 }, frameId: 2, documentId: "doc-1-child", documentLifecycle: "active" }
+	);
+	await sw.handleStateReport(
+		{ action: "cutspel_state", cut: false, count: 0, source: "auto", reason: "pagehide" },
+		{ tab: { id: 33 }, frameId: 0, documentId: "doc-1", documentLifecycle: "active" }
+	);
+
+	// New page (doc-2): child iframe reports 40 words BEFORE frame 0 reports 3 words (even in same ms!)
+	await sw.handleStateReport(
+		{ action: "cutspel_state", cut: true, count: 40, source: "auto" },
+		{ tab: { id: 33 }, frameId: 4, documentId: "doc-2-child", documentLifecycle: "active" }
+	);
+	await sw.handleStateReport(
+		{ action: "cutspel_state", cut: true, count: 3, source: "auto" },
+		{ tab: { id: 33 }, frameId: 0, documentId: "doc-2", documentLifecycle: "active" }
+	);
+	assert.equal(actionState.get(33).badge, "43");
+
+	// Context menu clearly communicates matching wildcard pattern and supports right-click mode switch
+	chromeApi.tabs.query = async () => [{ id: 1, active: true, url: "https://mail.google.com.au/" }];
+	await sw.handleInstalled({ reason: "install" });
+	assert.equal(menuState.get("cutspel-exclude-site").title, "Never cut google.*");
+	assert.equal(menuState.get("cutspel-exclude-site").checked, true);
+
+	await sw.handleContextMenuClick({ menuItemId: "cutspel-mode-intermediate" }, { id: 1 });
+	assert.equal(menuState.get("cutspel-mode-intermediate").checked, true);
+	assert.equal(menuState.get("cutspel-mode-basic").checked, false);
+});
+
+test("buildFirefoxManifest emits valid Gecko MV3 manifest with background scripts, 140.0/142.0 mins, data_collection_permissions, and options_ui", async () => {
+	const { buildFirefoxManifest } = await import("../scripts/build-dist.mjs");
+	const chromeManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
+	const ff = buildFirefoxManifest(chromeManifest);
+
+	assert.equal("minimum_chrome_version" in ff, false);
+	assert.equal(ff.browser_specific_settings.gecko.id, "cutspel@cutspel.com");
+	assert.equal(ff.browser_specific_settings.gecko.strict_min_version, "140.0");
+	assert.equal(ff.browser_specific_settings.gecko_android.strict_min_version, "142.0");
+	assert.deepEqual(ff.browser_specific_settings.gecko.data_collection_permissions, {
+		required: ["none"],
+	});
+	assert.deepEqual(ff.background, { scripts: ["lib/hosts.js", "background.js"] });
+	assert.deepEqual(ff.options_ui, { page: "options.html", open_in_tab: true });
+	assert.equal("options_page" in ff, false);
+	assert.equal(ff.commands._execute_action.suggested_key.default, "Alt+Shift+C");
+});
+
+test("Firefox fallback message.docId isolates navigations and late pagehide even without sender.documentId", async () => {
+	const { sw, actionState } = loadSW({ initialLocal: { cutspel_show_badge: true } });
+
+	await sw.handleStateReport(
+		{ action: "cutspel_state", cut: true, count: 4, source: "auto", docId: "ff-doc-1" },
+		{ tab: { id: 55 }, frameId: 0 }
+	);
+	await sw.handleStateReport(
+		{ action: "cutspel_state", cut: true, count: 9, source: "auto", docId: "ff-doc-1-child" },
+		{ tab: { id: 55 }, frameId: 2 }
+	);
+	assert.equal(actionState.get(55).badge, "13");
+
+	await sw.handleStateReport(
+		{ action: "cutspel_state", cut: true, count: 2, source: "auto", docId: "ff-doc-2" },
+		{ tab: { id: 55 }, frameId: 0 }
+	);
+	assert.equal(actionState.get(55).badge, "2");
+
+	// Late pagehide from ff-doc-1 must NOT clear ff-doc-2
+	await sw.handleStateReport(
+		{ action: "cutspel_state", cut: false, count: 0, source: "auto", reason: "pagehide", docId: "ff-doc-1" },
+		{ tab: { id: 55 }, frameId: 0 }
+	);
+	assert.equal(actionState.get(55).badge, "2");
+	assert.deepEqual(structuredClone(actionState.get(55).icon), { 16: "ON16.png", 32: "ON32.png" });
+});

@@ -2,15 +2,19 @@
     "manifest_version": 3,
     "name": "CutSpel",
     "short_name": "CutSpel",
-    "icons": {  "48": "icon48.png",
-                "128": "icon128.png" },
-    "permissions": ["storage", "activeTab", "scripting"],
+    "icons": {
+        "16": "icon16.png",
+        "32": "icon32.png",
+        "48": "icon48.png",
+        "128": "icon128.png"
+    },
+    "permissions": ["storage", "activeTab", "scripting", "contextMenus"],
     "optional_host_permissions": ["<all_urls>"],
     "description": "English spelling reform in your browser!",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "author": "Daniel Tillett",
-    "homepage_url": "http://www.cutspel.com",
-    "minimum_chrome_version": "102",
+    "homepage_url": "https://www.cutspel.com",
+    "minimum_chrome_version": "119",
     "background": {
         "service_worker": "background.js"
     },
@@ -18,8 +22,17 @@
     "action": {
         "default_title": "CutSpel: click to cut this page",
         "default_icon": {
-            "19": "OFF.png",
-            "38": "OFF.png"
+            "16": "OFF16.png",
+            "32": "OFF32.png"
+        }
+    },
+    "commands": {
+        "_execute_action": {
+            "suggested_key": {
+                "default": "Alt+Shift+C",
+                "mac": "Alt+Shift+C"
+            },
+            "description": "Cut or restore the current page"
         }
     }
 }

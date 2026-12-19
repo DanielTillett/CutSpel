@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>CutSpel</title>
+	<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+	<main class="popup">
+		<header class="popup-header">
+			<img class="popup-icon" src="icon32.png" alt="" width="28" height="28">
+			<div class="popup-title">
+				<h1>CutSpel</h1>
+				<span id="status-pill" class="status-pill">Checking page…</span>
+			</div>
+		</header>
+
+		<button type="button" id="toggle-btn" class="primary-btn" disabled>Cut This Page</button>
+
+		<section class="section" aria-labelledby="mode-label">
+			<span id="mode-label" class="section-label">Spelling Mode</span>
+			<div class="mode-group" role="radiogroup" aria-labelledby="mode-label">
+				<button type="button" class="mode-btn" role="radio" aria-checked="false" data-mode="basic">
+					<span>Basic</span>
+					<small>859</small>
+				</button>
+				<button type="button" class="mode-btn" role="radio" aria-checked="false" data-mode="intermediate">
+					<span>Interm.</span>
+					<small>2,949</small>
+				</button>
+				<button type="button" class="mode-btn" role="radio" aria-checked="false" data-mode="advanced">
+					<span>Advanced</span>
+					<small>4,290</small>
+				</button>
+			</div>
+		</section>
+
+		<div class="actions">
+			<button type="button" id="exclude-btn" class="secondary-btn" hidden></button>
+			<button type="button" id="options-btn" class="secondary-btn">Options &amp; Playground →</button>
+		</div>
+	</main>
+
+	<script src="lib/hosts.js"></script>
+	<script src="popup.js"></script>
+</body>
+</html>

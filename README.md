@@ -53,7 +53,9 @@ Despite the great potential of *Cut Spelling*, it has failed to attract mainstre
 
 To run it from this repository instead, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose the `CutSpel` folder. No build step is required to load the unpacked extension.
 
-To build clean Chrome and Firefox (Gecko 140+ / Android 142+) distribution packages, run `node scripts/build-dist.mjs` (outputs `dist/chrome/` and `dist/firefox/`).
+To build clean Chrome, Firefox (Gecko 140+ / Android 142+), and Safari (macOS + iOS) distribution packages, run `node scripts/build-dist.mjs` (outputs `dist/chrome/`, `dist/firefox/`, `dist/safari/`, and syncs the Safari Xcode project in `safari/CutSpel/`).
+
+For **Safari (macOS & iOS)**, open `safari/CutSpel/CutSpel.xcodeproj` in Xcode, choose your Apple Development Team under Signing & Capabilities, and run the **CutSpel (macOS)** or **CutSpel (iOS)** scheme (or archive for App Store Connect). On macOS Safari, click the toolbar button (or press `⌥⇧C`) for instant cut/restore and right-click any page → **CutSpel** for mode switching, site exclusions, and Options & Playground. On iOS/iPadOS Safari, tapping CutSpel in the Safari extensions menu opens a touch-friendly popup with Cut/Restore, Basic/Intermediate/Advanced tiers, site exclusion, and Options & Playground.
 
 ## Using CutSpel
 
@@ -94,9 +96,9 @@ The human-edited dictionary source lives in `cutspel.csv` (`traditional,cut,mode
 ```bash
 node scripts/build-words.mjs                                      # regenerate words.js from cutspel.csv
 node scripts/build-words.mjs --check                              # validate CSV & verify words.js is in sync
-node --test tests/*.test.mjs                                      # run all 36 unit & mock DOM/SW/Options tests
+node --test tests/*.test.mjs                                      # run all 38 unit & mock DOM/SW/Options tests
 node tests/benchmark.mjs                                          # run cold/warm & ReDoS benchmark
-node scripts/build-dist.mjs                                       # build dist/chrome/ and dist/firefox/ packages
+node scripts/build-dist.mjs                                       # build dist/chrome/, dist/firefox/, dist/safari/ & sync Xcode
 npx web-ext lint --source-dir dist/firefox --warnings-as-errors   # lint Firefox AMO package
 node tests/e2e-chrome.mjs                                         # run real-Chrome E2E smoke test
 ```

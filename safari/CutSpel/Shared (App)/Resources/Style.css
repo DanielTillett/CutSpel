@@ -1,0 +1,112 @@
+* {
+    -webkit-user-select: none;
+    -webkit-user-drag: none;
+    cursor: default;
+    box-sizing: border-box;
+}
+
+:root {
+    color-scheme: light dark;
+    --spacing: 16px;
+    --accent: #2e7d32;
+    --card-bg: rgba(128, 128, 128, 0.1);
+}
+
+html {
+    height: 100%;
+}
+
+body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    gap: 12px;
+    margin: 0 auto;
+    padding: 24px;
+    max-width: 460px;
+    min-height: 100%;
+    font: -apple-system-short-body;
+    text-align: center;
+    line-height: 1.5;
+}
+
+.app-icon {
+    border-radius: 20px;
+}
+
+h1 {
+    margin: 4px 0 0;
+    font-size: 1.5em;
+}
+
+.subtitle {
+    margin: 0 0 4px;
+    opacity: 0.78;
+}
+
+.card {
+    background: var(--card-bg);
+    border-radius: 12px;
+    padding: 14px 18px;
+    text-align: left;
+    width: 100%;
+}
+
+.card p {
+    margin: 0 0 8px;
+}
+
+.card p:last-child {
+    margin-bottom: 0;
+}
+
+.card ol {
+    margin: 0;
+    padding-left: 20px;
+}
+
+.card li {
+    margin-bottom: 6px;
+}
+
+.card li:last-child {
+    margin-bottom: 0;
+}
+
+.hint {
+    opacity: 0.85;
+    font-size: 0.92em;
+}
+
+body:not(.platform-mac, .platform-ios) :is(.platform-mac, .platform-ios) {
+    display: none;
+}
+
+body.platform-ios .platform-mac {
+    display: none;
+}
+
+body.platform-mac .platform-ios {
+    display: none;
+}
+
+body:not(.state-on, .state-off) :is(.state-on, .state-off) {
+    display: none;
+}
+
+body.state-on :is(.state-off, .state-unknown) {
+    display: none;
+}
+
+body.state-off :is(.state-on, .state-unknown) {
+    display: none;
+}
+
+button.open-preferences {
+    margin-top: 4px;
+    padding: 8px 16px;
+    font-size: 1em;
+    border-radius: 8px;
+    cursor: pointer;
+}

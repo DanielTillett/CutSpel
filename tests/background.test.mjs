@@ -13,6 +13,8 @@ function createMockChrome({
 	hasAllSites = false,
 	failNextRegister = false,
 	restrictedTabs = new Set(),
+	extensionOrigin = "chrome-extension://testid/",
+	platformOs = "mac",
 } = {}) {
 	const local = { ...initialLocal };
 	const session = {};
@@ -20,11 +22,15 @@ function createMockChrome({
 	const actionState = new Map();
 	const executedScripts = [];
 	const menuState = new Map();
+	const createdTabs = [];
+	let popupUrl = "";
 	let registerShouldFail = failNextRegister;
 
 	const chromeApi = {
 		runtime: {
 			lastError: null,
+			getURL: (rel) => `${extensionOrigin}${rel || ""}`,
+			getPlatformInfo: async () => ({ os: platformOs }),
 			onInstalled: { addListener() {} },
 			onStartup: { addListener() {} },
 			onMessage: { addListener() {} },
@@ -115,6 +121,9 @@ function createMockChrome({
 				const cur = actionState.get(tabId) || {};
 				actionState.set(tabId, { ...cur, title });
 			},
+			setPopup: async ({ popup }) => {
+				popupUrl = popup;
+			},
 			onClicked: { addListener() {} },
 		},
 		tabs: {
@@ -122,6 +131,10 @@ function createMockChrome({
 				throw new Error("Receiving end does not exist");
 			},
 			query: async () => [{ id: 1, active: true, url: "https://news.ycombinator.com/" }],
+			create: async (opts) => {
+				createdTabs.push(opts);
+				return { id: 999, ...opts };
+			},
 			onUpdated: { addListener() {} },
 			onRemoved: { addListener() {} },
 			onReplaced: { addListener() {} },
@@ -148,7 +161,17 @@ function createMockChrome({
 		},
 	};
 
-	return { chromeApi, local, session, registeredScripts, actionState, executedScripts, menuState };
+	return {
+		chromeApi,
+		local,
+		session,
+		registeredScripts,
+		actionState,
+		executedScripts,
+		menuState,
+		createdTabs,
+		getPopupUrl: () => popupUrl,
+	};
 }
 
 function loadSW(opts) {
@@ -432,4 +455,46 @@ test("Firefox fallback message.docId isolates navigations and late pagehide even
 	);
 	assert.equal(actionState.get(55).badge, "2");
 	assert.deepEqual(structuredClone(actionState.get(55).icon), { 16: "ON16.png", 32: "ON32.png" });
+});
+
+test("buildSafariManifest emits Safari MV3 manifest without Chrome-only or unsupported keys", async () => {
+	const { buildSafariManifest } = await import("../scripts/build-dist.mjs");
+	const chromeManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
+	const sf = buildSafariManifest(chromeManifest);
+
+	assert.equal("minimum_chrome_version" in sf, false);
+	assert.equal("options_page" in sf, false);
+	assert.deepEqual(sf.options_ui, { page: "options.html" });
+	assert.deepEqual(sf.background, { service_worker: "background.js" });
+});
+
+test("Safari runtime omits matchOriginAsFallback, exposes page menu with Options, and enables popup only on iOS", async () => {
+	const mac = loadSW({
+		initialLocal: { cutspel_auto: true },
+		hasAllSites: true,
+		extensionOrigin: "safari-web-extension://test-safari-id/",
+		platformOs: "mac",
+	});
+	await mac.sw.handleInstalled({ reason: "install" });
+	assert.equal(mac.getPopupUrl(), "");
+	assert.equal(mac.registeredScripts.has("cutspel-auto"), true);
+	assert.equal("matchOriginAsFallback" in mac.registeredScripts.get("cutspel-auto"), false);
+	assert.deepEqual(Array.from(mac.menuState.get("cutspel-root").contexts), ["page"]);
+	assert.equal(mac.menuState.get("cutspel-open-options").title, "Options & Playground…");
+
+	await mac.sw.handleContextMenuClick({ menuItemId: "cutspel-open-options" }, { id: 1 });
+	assert.equal(mac.createdTabs.length, 1);
+	assert.equal(mac.createdTabs[0].url, "safari-web-extension://test-safari-id/options.html");
+
+	const ios = loadSW({
+		extensionOrigin: "safari-web-extension://test-ios-id/",
+		platformOs: "ios",
+	});
+	await ios.sw.handleInstalled({ reason: "install" });
+	assert.equal(ios.getPopupUrl(), "popup.html");
+
+	const status = await ios.sw.getPopupStatus();
+	assert.equal(status.tabId, 1);
+	assert.equal(status.cut, false);
+	assert.equal(status.restricted, false);
 });

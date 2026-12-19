@@ -29,7 +29,9 @@ if (typeof importScripts === "function") {
 (function() {
 	const ALL_SITES = { origins: ["<all_urls>"] };
 	const AUTO_SCRIPT_ID = "cutspel-auto";
+	const SAFARI_ROOT_MENU_ID = "cutspel-root";
 	const CONTEXT_MENU_ID = "cutspel-exclude-site";
+	const OPTIONS_MENU_ID = "cutspel-open-options";
 	const MODE_MENU_PARENT_ID = "cutspel-mode-parent";
 	const MODE_MENU_IDS = Object.freeze({
 		basic: "cutspel-mode-basic",
@@ -81,7 +83,42 @@ if (typeof importScripts === "function") {
 		return true;
 	}
 
+	function isSafariRuntime(chromeApi) {
+		try {
+			if (chromeApi && chromeApi.runtime && typeof chromeApi.runtime.getURL === "function") {
+				return String(chromeApi.runtime.getURL("")).startsWith("safari-web-extension://");
+			}
+		} catch {
+			// ignore
+		}
+		return false;
+	}
+
+	function getPlatformInfoSafe(chromeApi) {
+		if (!chromeApi || !chromeApi.runtime || typeof chromeApi.runtime.getPlatformInfo !== "function") {
+			return Promise.resolve(null);
+		}
+		return new Promise((resolve) => {
+			try {
+				let settled = false;
+				const done = (info) => {
+					if (!settled) {
+						settled = true;
+						resolve(info || null);
+					}
+				};
+				const ret = chromeApi.runtime.getPlatformInfo(done);
+				if (ret && typeof ret.then === "function") {
+					ret.then(done, () => done(null));
+				}
+			} catch {
+				resolve(null);
+			}
+		});
+	}
+
 	function createServiceWorker(chromeApi, hostsLib) {
+		const isSafari = isSafariRuntime(chromeApi);
 		const tabStates = new Map(); // tabId -> { topDocId, cut, source, frames: { [frameId]: { docId, count, updatedAt } } }
 		const tabQueues = new Map(); // tabId -> Promise
 		let syncQueue = Promise.resolve();
@@ -211,30 +248,53 @@ if (typeof importScripts === "function") {
 					}
 
 					const excludeMatches = hostsLib.buildExcludeMatches(settings.cutspel_excluded_hosts);
-					const desired = {
+					const baseDesired = {
 						id: AUTO_SCRIPT_ID,
 						matches: ["<all_urls>"],
 						excludeMatches,
 						js: AUTO_FILES,
 						runAt: "document_idle",
 						allFrames: true,
-						matchOriginAsFallback: true,
 					};
+					const desired = isSafari
+						? baseDesired
+						: { ...baseDesired, matchOriginAsFallback: true };
 
 					if (!registered) {
-						await chromeApi.scripting.registerContentScripts([desired]);
+						try {
+							await chromeApi.scripting.registerContentScripts([desired]);
+						} catch (firstErr) {
+							if (!isSafari && desired.matchOriginAsFallback && /matchOriginAsFallback/i.test(String(firstErr))) {
+								await chromeApi.scripting.registerContentScripts([baseDesired]);
+							} else {
+								throw firstErr;
+							}
+						}
 						return;
 					}
+
+					const matchFallbackDiffers =
+						!isSafari &&
+						registered.matchOriginAsFallback !== undefined &&
+						registered.matchOriginAsFallback !== true;
 
 					const needsUpdate =
 						!arraysEqual(registered.js, desired.js) ||
 						!arraysEqual(registered.excludeMatches || [], desired.excludeMatches) ||
 						registered.allFrames !== true ||
-						registered.matchOriginAsFallback !== true ||
+						matchFallbackDiffers ||
 						registered.runAt !== desired.runAt;
 
 					if (needsUpdate) {
-						await chromeApi.scripting.updateContentScripts([desired]);
+						try {
+							await chromeApi.scripting.updateContentScripts([desired]);
+						} catch (firstErr) {
+							if (!isSafari && desired.matchOriginAsFallback && /matchOriginAsFallback/i.test(String(firstErr))) {
+								await chromeApi.scripting.updateContentScripts([baseDesired]);
+							} else {
+								throw firstErr;
+							}
+						}
 					}
 				} catch (err) {
 					// Recover cleanly so syncQueue is never poisoned
@@ -282,6 +342,36 @@ if (typeof importScripts === "function") {
 			});
 		}
 
+		async function configurePlatformAction() {
+			if (!chromeApi.action || typeof chromeApi.action.setPopup !== "function") return;
+			try {
+				const info = await getPlatformInfoSafe(chromeApi);
+				if (info && info.os === "ios") {
+					await Promise.resolve(chromeApi.action.setPopup({ popup: "popup.html" })).catch(() => {});
+				}
+			} catch {
+				// ignore platform detection errors
+			}
+		}
+
+		async function openOptionsTab() {
+			if (chromeApi.tabs && typeof chromeApi.tabs.create === "function" && chromeApi.runtime && typeof chromeApi.runtime.getURL === "function") {
+				try {
+					await chromeApi.tabs.create({ url: chromeApi.runtime.getURL("options.html") });
+					return;
+				} catch {
+					// fall through
+				}
+			}
+			if (chromeApi.runtime && typeof chromeApi.runtime.openOptionsPage === "function") {
+				try {
+					await Promise.resolve(chromeApi.runtime.openOptionsPage());
+				} catch {
+					// ignore
+				}
+			}
+		}
+
 		async function createContextMenu() {
 			if (!chromeApi.contextMenus || !chromeApi.contextMenus.create) return;
 			await new Promise((resolve) => {
@@ -297,18 +387,31 @@ if (typeof importScripts === "function") {
 
 			const settings = await chromeApi.storage.local.get(["cutspel_mode", "cutspel_basic"]);
 			const mode = resolveMode(settings);
+			const contexts = isSafari ? ["page"] : ["action"];
+
+			if (isSafari) {
+				await createMenuItem({
+					id: SAFARI_ROOT_MENU_ID,
+					title: "CutSpel",
+					contexts,
+				});
+			}
+
+			const parentProps = isSafari ? { parentId: SAFARI_ROOT_MENU_ID } : {};
 
 			await createMenuItem({
+				...parentProps,
 				id: CONTEXT_MENU_ID,
 				type: "checkbox",
 				title: "Never cut this site",
 				checked: false,
-				contexts: ["action"],
+				contexts,
 			});
 			await createMenuItem({
+				...parentProps,
 				id: MODE_MENU_PARENT_ID,
 				title: "Spelling Mode",
-				contexts: ["action"],
+				contexts,
 			});
 			await createMenuItem({
 				id: MODE_MENU_IDS.basic,
@@ -316,7 +419,7 @@ if (typeof importScripts === "function") {
 				type: "radio",
 				title: "Basic",
 				checked: mode === "basic",
-				contexts: ["action"],
+				contexts,
 			});
 			await createMenuItem({
 				id: MODE_MENU_IDS.intermediate,
@@ -324,7 +427,7 @@ if (typeof importScripts === "function") {
 				type: "radio",
 				title: "Intermediate",
 				checked: mode === "intermediate",
-				contexts: ["action"],
+				contexts,
 			});
 			await createMenuItem({
 				id: MODE_MENU_IDS.advanced,
@@ -332,8 +435,17 @@ if (typeof importScripts === "function") {
 				type: "radio",
 				title: "Advanced",
 				checked: mode === "advanced",
-				contexts: ["action"],
+				contexts,
 			});
+
+			if (isSafari) {
+				await createMenuItem({
+					parentId: SAFARI_ROOT_MENU_ID,
+					id: OPTIONS_MENU_ID,
+					title: "Options & Playground…",
+					contexts,
+				});
+			}
 		}
 
 		async function refreshModeMenu() {
@@ -388,6 +500,11 @@ if (typeof importScripts === "function") {
 
 		async function handleContextMenuClick(info, tab) {
 			if (!info) return;
+
+			if (info.menuItemId === OPTIONS_MENU_ID) {
+				await openOptionsTab();
+				return;
+			}
 
 			// Handle Spelling Mode radio items
 			for (const [modeKey, menuId] of Object.entries(MODE_MENU_IDS)) {
@@ -708,6 +825,7 @@ if (typeof importScripts === "function") {
 				"cutspel_basic",
 			]);
 
+			await configurePlatformAction();
 			await createContextMenu();
 			await syncAutoScript();
 			await refreshContextMenuForActiveTab();
@@ -764,12 +882,49 @@ if (typeof importScripts === "function") {
 			});
 		}
 
+		async function getPopupStatus(tabId) {
+			let tab = null;
+			if (tabId === undefined && chromeApi.tabs && chromeApi.tabs.query) {
+				try {
+					const tabs = await chromeApi.tabs.query({ active: true, currentWindow: true });
+					tab = tabs && tabs[0] ? tabs[0] : null;
+				} catch {
+					tab = null;
+				}
+			} else if (tabId !== undefined && chromeApi.tabs && typeof chromeApi.tabs.get === "function") {
+				try {
+					tab = await chromeApi.tabs.get(tabId);
+				} catch {
+					tab = { id: tabId };
+				}
+			}
+			const resolvedId = tab && tab.id !== undefined ? tab.id : tabId;
+			const url = tab && typeof tab.url === "string" ? tab.url : "";
+			const restricted =
+				typeof url === "string" &&
+				url.length > 0 &&
+				!url.startsWith("http://") &&
+				!url.startsWith("https://");
+
+			if (resolvedId === undefined) {
+				return { tabId: null, cut: false, count: 0, url, restricted: true };
+			}
+			const state = await loadTabState(resolvedId);
+			const ping = await pingFrame0(resolvedId);
+			const cut = ping !== null ? ping.cut : Boolean(state.cut);
+			const count = cut ? (sumFrameCounts(state) || (ping && ping.count) || 0) : 0;
+			return { tabId: resolvedId, cut, count, url, restricted };
+		}
+
 		function wireListeners() {
+			configurePlatformAction();
+
 			chromeApi.runtime.onInstalled.addListener((details) => {
 				handleInstalled(details);
 			});
 
 			chromeApi.runtime.onStartup.addListener(async () => {
+				await configurePlatformAction();
 				await createContextMenu();
 				await syncAutoScript();
 				await refreshContextMenuForActiveTab();
@@ -777,7 +932,9 @@ if (typeof importScripts === "function") {
 			});
 
 			chromeApi.storage.onChanged.addListener(handleStorageChanged);
-			chromeApi.permissions.onRemoved.addListener(handlePermissionsRemoved);
+			if (chromeApi.permissions && chromeApi.permissions.onRemoved) {
+				chromeApi.permissions.onRemoved.addListener(handlePermissionsRemoved);
+			}
 
 			chromeApi.action.onClicked.addListener((tab) => {
 				handleActionClick(tab);
@@ -785,9 +942,29 @@ if (typeof importScripts === "function") {
 
 			// Chrome 119 requires sendResponse + return true for async replies;
 			// cutspel_state is fire-and-forget.
-			chromeApi.runtime.onMessage.addListener((message, sender, _sendResponse) => {
-				if (message && message.action === "cutspel_state") {
+			chromeApi.runtime.onMessage.addListener((message, sender, sendResponse) => {
+				if (!message) return false;
+				if (message.action === "cutspel_state") {
 					handleStateReport(message, sender);
+					return false;
+				}
+				if (message.action === "cutspel_popup_status") {
+					getPopupStatus(message.tabId).then(sendResponse, () =>
+						sendResponse({ tabId: null, cut: false, count: 0, url: "", restricted: true })
+					);
+					return true;
+				}
+				if (message.action === "cutspel_popup_toggle") {
+					(async () => {
+						const before = await getPopupStatus(message.tabId);
+						if (before.tabId !== null) {
+							await handleActionClick({ id: before.tabId, url: before.url });
+						}
+						return getPopupStatus(before.tabId !== null ? before.tabId : message.tabId);
+					})().then(sendResponse, () =>
+						sendResponse({ tabId: null, cut: false, count: 0, url: "", restricted: true })
+					);
+					return true;
 				}
 				return false;
 			});
@@ -824,6 +1001,7 @@ if (typeof importScripts === "function") {
 
 		return {
 			wireListeners,
+			configurePlatformAction,
 			syncAutoScript,
 			handleInstalled,
 			handleActionClick,
@@ -832,6 +1010,7 @@ if (typeof importScripts === "function") {
 			handleStorageChanged,
 			handleContextMenuClick,
 			refreshContextMenuForActiveTab,
+			getPopupStatus,
 			clearTabState,
 			loadTabState,
 			formatBadge,

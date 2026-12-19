@@ -12,26 +12,27 @@
 			<img class="popup-icon" src="icon32.png" alt="" width="28" height="28">
 			<div class="popup-title">
 				<h1>CutSpel</h1>
-				<span id="status-pill" class="status-pill">Checking page…</span>
+				<span id="status-pill" class="status-pill" role="status" aria-live="polite">Checking page…</span>
 			</div>
 		</header>
 
 		<button type="button" id="toggle-btn" class="primary-btn" disabled>Cut This Page</button>
+		<p id="error-banner" class="error-banner" role="alert" hidden></p>
 
 		<section class="section" aria-labelledby="mode-label">
 			<span id="mode-label" class="section-label">Spelling Mode</span>
 			<div class="mode-group" role="radiogroup" aria-labelledby="mode-label">
-				<button type="button" class="mode-btn" role="radio" aria-checked="false" data-mode="basic">
+				<button type="button" class="mode-btn" role="radio" aria-checked="false" tabindex="-1" data-mode="basic">
 					<span>Basic</span>
-					<small>859</small>
+					<small data-count="basic"></small>
 				</button>
-				<button type="button" class="mode-btn" role="radio" aria-checked="false" data-mode="intermediate">
+				<button type="button" class="mode-btn" role="radio" aria-checked="false" aria-label="Intermediate" tabindex="-1" data-mode="intermediate">
 					<span>Interm.</span>
-					<small>2,949</small>
+					<small data-count="intermediate"></small>
 				</button>
-				<button type="button" class="mode-btn" role="radio" aria-checked="false" data-mode="advanced">
+				<button type="button" class="mode-btn" role="radio" aria-checked="false" tabindex="-1" data-mode="advanced">
 					<span>Advanced</span>
-					<small>4,290</small>
+					<small data-count="advanced"></small>
 				</button>
 			</div>
 		</section>
@@ -42,6 +43,7 @@
 		</div>
 	</main>
 
+	<script src="words.js"></script>
 	<script src="lib/hosts.js"></script>
 	<script src="popup.js"></script>
 </body>

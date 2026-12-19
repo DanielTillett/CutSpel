@@ -23,6 +23,7 @@ function createMockChrome({
 	const executedScripts = [];
 	const menuState = new Map();
 	const createdTabs = [];
+	const messageListeners = [];
 	let popupUrl = "";
 	let registerShouldFail = failNextRegister;
 
@@ -33,7 +34,11 @@ function createMockChrome({
 			getPlatformInfo: async () => ({ os: platformOs }),
 			onInstalled: { addListener() {} },
 			onStartup: { addListener() {} },
-			onMessage: { addListener() {} },
+			onMessage: {
+				addListener(fn) {
+					messageListeners.push(fn);
+				},
+			},
 		},
 		permissions: {
 			contains: async () => hasAllSites,
@@ -161,6 +166,26 @@ function createMockChrome({
 		},
 	};
 
+	async function sendRuntimeMessage(message, sender = {}) {
+		for (const fn of messageListeners) {
+			let settled = false;
+			let resolveReply;
+			const replyPromise = new Promise((resolve) => {
+				resolveReply = (val) => {
+					if (!settled) {
+						settled = true;
+						resolve(val);
+					}
+				};
+			});
+			const keepOpen = fn(message, sender, resolveReply);
+			if (keepOpen === true || settled) {
+				return await replyPromise;
+			}
+		}
+		return undefined;
+	}
+
 	return {
 		chromeApi,
 		local,
@@ -170,6 +195,7 @@ function createMockChrome({
 		executedScripts,
 		menuState,
 		createdTabs,
+		sendRuntimeMessage,
 		getPopupUrl: () => popupUrl,
 	};
 }
@@ -457,7 +483,7 @@ test("Firefox fallback message.docId isolates navigations and late pagehide even
 	assert.deepEqual(structuredClone(actionState.get(55).icon), { 16: "ON16.png", 32: "ON32.png" });
 });
 
-test("buildSafariManifest emits Safari MV3 manifest without Chrome-only or unsupported keys", async () => {
+test("buildSafariManifest emits Safari MV3 manifest with strict_min_version 16.4 and no unsupported keys", async () => {
 	const { buildSafariManifest } = await import("../scripts/build-dist.mjs");
 	const chromeManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
 	const sf = buildSafariManifest(chromeManifest);
@@ -466,35 +492,86 @@ test("buildSafariManifest emits Safari MV3 manifest without Chrome-only or unsup
 	assert.equal("options_page" in sf, false);
 	assert.deepEqual(sf.options_ui, { page: "options.html" });
 	assert.deepEqual(sf.background, { service_worker: "background.js" });
+	assert.equal(sf.browser_specific_settings.safari.strict_min_version, "16.4");
 });
 
-test("Safari runtime omits matchOriginAsFallback, exposes page menu with Options, and enables popup only on iOS", async () => {
+test("Safari runtime omits matchOriginAsFallback, exposes page/selection/link menu, handles iPadOS/missing APIs, and returns structured popup toggle errors", async () => {
+	// macOS Safari: no popup, page/selection/link context menu with Options item, no matchOriginAsFallback
 	const mac = loadSW({
 		initialLocal: { cutspel_auto: true },
 		hasAllSites: true,
 		extensionOrigin: "safari-web-extension://test-safari-id/",
 		platformOs: "mac",
 	});
+	mac.sw.wireListeners();
 	await mac.sw.handleInstalled({ reason: "install" });
 	assert.equal(mac.getPopupUrl(), "");
 	assert.equal(mac.registeredScripts.has("cutspel-auto"), true);
 	assert.equal("matchOriginAsFallback" in mac.registeredScripts.get("cutspel-auto"), false);
-	assert.deepEqual(Array.from(mac.menuState.get("cutspel-root").contexts), ["page"]);
+	assert.deepEqual(Array.from(mac.menuState.get("cutspel-root").contexts), ["page", "selection", "link"]);
 	assert.equal(mac.menuState.get("cutspel-open-options").title, "Options & Playground…");
 
 	await mac.sw.handleContextMenuClick({ menuItemId: "cutspel-open-options" }, { id: 1 });
 	assert.equal(mac.createdTabs.length, 1);
 	assert.equal(mac.createdTabs[0].url, "safari-web-extension://test-safari-id/options.html");
 
+	// iPadOS / Safari without contextMenus enables popup.html
+	const ipad = loadSW({
+		extensionOrigin: "safari-web-extension://test-ipad-id/",
+		platformOs: "mac",
+	});
+	ipad.chromeApi.contextMenus = undefined;
+	await ipad.sw.configurePlatformAction();
+	assert.equal(ipad.getPopupUrl(), "popup.html");
+
+	// iOS Safari: full onMessage round-trip for cutspel_popup_status & cutspel_popup_toggle (success & permission failure)
 	const ios = loadSW({
 		extensionOrigin: "safari-web-extension://test-ios-id/",
 		platformOs: "ios",
+		restrictedTabs: new Set([77]),
 	});
+	ios.sw.wireListeners();
 	await ios.sw.handleInstalled({ reason: "install" });
 	assert.equal(ios.getPopupUrl(), "popup.html");
 
-	const status = await ios.sw.getPopupStatus();
-	assert.equal(status.tabId, 1);
-	assert.equal(status.cut, false);
-	assert.equal(status.restricted, false);
+	const st1 = await ios.sendRuntimeMessage({
+		action: "cutspel_popup_status",
+		tabId: 1,
+		url: "https://example.com/article",
+	});
+	assert.equal(st1.ok, true);
+	assert.equal(st1.cut, false);
+	assert.equal(st1.restricted, false);
+
+	const tog1 = await ios.sendRuntimeMessage({
+		action: "cutspel_popup_toggle",
+		tabId: 1,
+		url: "https://example.com/article",
+	});
+	assert.equal(tog1.ok, true);
+	assert.equal(tog1.cut, true);
+
+	// Permission-denied injection on an https URL returns actionable Safari error (not "restricted")
+	const denied = await ios.sendRuntimeMessage({
+		action: "cutspel_popup_toggle",
+		tabId: 77,
+		url: "https://blocked.example.com/",
+	});
+	assert.equal(denied.ok, false);
+	assert.equal(denied.errorType, "permission");
+	assert.match(denied.error, /Safari/i);
+	assert.equal(denied.restricted, false);
+
+	// Older Safari without scripting.registerContentScripts returns structured error via cutspel_sync_auto
+	const legacySafari = loadSW({
+		initialLocal: { cutspel_auto: true },
+		hasAllSites: true,
+		extensionOrigin: "safari-web-extension://test-old-safari/",
+		platformOs: "mac",
+	});
+	legacySafari.chromeApi.scripting.registerContentScripts = undefined;
+	legacySafari.sw.wireListeners();
+	const syncRes = await legacySafari.sendRuntimeMessage({ action: "cutspel_sync_auto" });
+	assert.equal(syncRes.ok, false);
+	assert.match(syncRes.error, /16\.4/);
 });

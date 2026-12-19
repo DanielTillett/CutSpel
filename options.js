@@ -310,7 +310,34 @@ document.addEventListener("DOMContentLoaded", () => {
 					autoEl.checked = granted;
 					await chrome.storage.local.set({ cutspel_auto: granted });
 					if (granted) {
-						setStatus(autoStatusEl, "Automatic Mode enabled.", "ok");
+						let syncRes = { ok: false, error: "Could not confirm Automatic Mode registration." };
+						if (chrome.runtime && typeof chrome.runtime.sendMessage === "function") {
+							try {
+								const res = await chrome.runtime.sendMessage({ action: "cutspel_sync_auto" });
+								if (res && typeof res.ok === "boolean") {
+									syncRes = res;
+								}
+							} catch (err) {
+								syncRes = {
+									ok: false,
+									error:
+										err && err.message
+											? `Could not register Automatic Mode: ${err.message}`
+											: "Could not confirm Automatic Mode registration.",
+								};
+							}
+						}
+						if (syncRes.ok) {
+							setStatus(autoStatusEl, "Automatic Mode enabled.", "ok");
+						} else {
+							autoEl.checked = false;
+							await chrome.storage.local.set({ cutspel_auto: false });
+							setStatus(
+								autoStatusEl,
+								syncRes.error || "Automatic Mode could not be registered in this browser version.",
+								"error"
+							);
+						}
 					} else {
 						setStatus(
 							autoStatusEl,
@@ -328,9 +355,19 @@ document.addEventListener("DOMContentLoaded", () => {
 					}
 					const stillGranted = await chrome.permissions.contains(ALL_SITES).catch(() => false);
 					if (stillGranted) {
+						const origin =
+							chrome.runtime && typeof chrome.runtime.getURL === "function"
+								? String(chrome.runtime.getURL(""))
+								: "";
+						const isSafari = origin.startsWith("safari-web-extension://");
+						const isFirefox = origin.startsWith("moz-extension://");
 						setStatus(
 							autoStatusEl,
-							"Automatic Mode is off, but Chrome kept all-sites access granted. You can revoke it in chrome://extensions.",
+							isSafari
+								? "Automatic Mode is off, but Safari kept website access granted. You can change website access in Safari Settings → Extensions → CutSpel."
+								: isFirefox
+									? "Automatic Mode is off, but Firefox kept all-sites access granted. You can revoke it in about:addons."
+									: "Automatic Mode is off, but Chrome kept all-sites access granted. You can revoke it in chrome://extensions.",
 							"error"
 						);
 					} else {

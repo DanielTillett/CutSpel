@@ -228,23 +228,50 @@ if (typeof importScripts === "function") {
 			await Promise.all(ops.map((p) => Promise.resolve(p).catch(() => {})));
 		}
 
+		function isRestrictedUrl(url) {
+			return (
+				typeof url === "string" &&
+				url.length > 0 &&
+				!url.startsWith("http://") &&
+				!url.startsWith("https://")
+			);
+		}
+
 		function syncAutoScript() {
 			const run = async () => {
 				try {
-					const [settings, hasAllSites, existing] = await Promise.all([
+					const scripting = chromeApi.scripting;
+					const canRegister =
+						scripting &&
+						typeof scripting.getRegisteredContentScripts === "function" &&
+						typeof scripting.registerContentScripts === "function" &&
+						typeof scripting.unregisterContentScripts === "function";
+
+					const [settings, hasAllSites] = await Promise.all([
 						chromeApi.storage.local.get(["cutspel_auto", "cutspel_excluded_hosts"]),
 						chromeApi.permissions.contains(ALL_SITES),
-						chromeApi.scripting.getRegisteredContentScripts({ ids: [AUTO_SCRIPT_ID] }),
 					]);
 
 					const wanted = settings.cutspel_auto === true && hasAllSites;
+
+					if (!canRegister) {
+						if (wanted) {
+							return {
+								ok: false,
+								error: "Automatic Mode requires Safari 16.4+ (or a browser supporting dynamic content script registration).",
+							};
+						}
+						return { ok: true };
+					}
+
+					const existing = await scripting.getRegisteredContentScripts({ ids: [AUTO_SCRIPT_ID] });
 					const registered = existing.length > 0 ? existing[0] : null;
 
 					if (!wanted) {
 						if (registered) {
-							await chromeApi.scripting.unregisterContentScripts({ ids: [AUTO_SCRIPT_ID] });
+							await scripting.unregisterContentScripts({ ids: [AUTO_SCRIPT_ID] });
 						}
-						return;
+						return { ok: true };
 					}
 
 					const excludeMatches = hostsLib.buildExcludeMatches(settings.cutspel_excluded_hosts);
@@ -262,15 +289,15 @@ if (typeof importScripts === "function") {
 
 					if (!registered) {
 						try {
-							await chromeApi.scripting.registerContentScripts([desired]);
+							await scripting.registerContentScripts([desired]);
 						} catch (firstErr) {
 							if (!isSafari && desired.matchOriginAsFallback && /matchOriginAsFallback/i.test(String(firstErr))) {
-								await chromeApi.scripting.registerContentScripts([baseDesired]);
+								await scripting.registerContentScripts([baseDesired]);
 							} else {
 								throw firstErr;
 							}
 						}
-						return;
+						return { ok: true };
 					}
 
 					const matchFallbackDiffers =
@@ -287,24 +314,30 @@ if (typeof importScripts === "function") {
 
 					if (needsUpdate) {
 						try {
-							await chromeApi.scripting.updateContentScripts([desired]);
+							await scripting.updateContentScripts([desired]);
 						} catch (firstErr) {
 							if (!isSafari && desired.matchOriginAsFallback && /matchOriginAsFallback/i.test(String(firstErr))) {
-								await chromeApi.scripting.updateContentScripts([baseDesired]);
+								await scripting.updateContentScripts([baseDesired]);
 							} else {
 								throw firstErr;
 							}
 						}
 					}
+					return { ok: true };
 				} catch (err) {
 					// Recover cleanly so syncQueue is never poisoned
 					if (typeof console !== "undefined" && console.warn) {
 						console.warn("CutSpel syncAutoScript error:", err);
 					}
+					return {
+						ok: false,
+						error: err && err.message ? err.message : "Could not register Automatic Mode script.",
+					};
 				}
 			};
-			syncQueue = syncQueue.then(run, run);
-			return syncQueue;
+			const task = syncQueue.then(run, run);
+			syncQueue = task.then(() => {}, () => {});
+			return task;
 		}
 
 		// Chrome 119 requires callback form for contextMenus.create / update
@@ -346,7 +379,14 @@ if (typeof importScripts === "function") {
 			if (!chromeApi.action || typeof chromeApi.action.setPopup !== "function") return;
 			try {
 				const info = await getPlatformInfoSafe(chromeApi);
-				if (info && info.os === "ios") {
+				const os = info && typeof info.os === "string" ? info.os.toLowerCase() : "";
+				const missingContextMenus = !chromeApi.contextMenus || !chromeApi.contextMenus.create;
+				// Use touch popup on iOS/iPadOS, or on Safari whenever not macOS or contextMenus is absent
+				const shouldUsePopup =
+					os === "ios" ||
+					os === "ipados" ||
+					(isSafari && (os !== "mac" || missingContextMenus));
+				if (shouldUsePopup) {
 					await Promise.resolve(chromeApi.action.setPopup({ popup: "popup.html" })).catch(() => {});
 				}
 			} catch {
@@ -387,7 +427,7 @@ if (typeof importScripts === "function") {
 
 			const settings = await chromeApi.storage.local.get(["cutspel_mode", "cutspel_basic"]);
 			const mode = resolveMode(settings);
-			const contexts = isSafari ? ["page"] : ["action"];
+			const contexts = isSafari ? ["page", "selection", "link"] : ["action"];
 
 			if (isSafari) {
 				await createMenuItem({
@@ -560,7 +600,9 @@ if (typeof importScripts === "function") {
 		}
 
 		function handleActionClick(tab) {
-			if (!tab || tab.id === undefined) return Promise.resolve();
+			if (!tab || tab.id === undefined) {
+				return Promise.resolve({ ok: false, errorType: "restricted", error: "No active tab found." });
+			}
 			const tabId = tab.id;
 
 			return enqueueTab(tabId, async () => {
@@ -608,7 +650,7 @@ if (typeof importScripts === "function") {
 					try {
 						await runInjection(true);
 					} catch {
-						// Fallback to top frame only (e.g. Firefox activeTab rejecting cross-origin iframes)
+						// Fallback to top frame only (e.g. Firefox/Safari activeTab rejecting cross-origin iframes)
 						await runInjection(false);
 					}
 
@@ -621,14 +663,39 @@ if (typeof importScripts === "function") {
 					};
 					await saveTabState(tabId, updated);
 					await renderTabAction(tabId, updated);
-				} catch {
-					// Restricted browser pages (chrome://, Chrome Web Store, etc.)
+					return { ok: true, cut: desired };
+				} catch (err) {
+					const restricted = isRestrictedUrl(tab.url);
+					const rawMsg = err && err.message ? String(err.message) : "";
+					const looksPermission =
+						!restricted &&
+						(rawMsg === "" ||
+							/permission|denied|access|host|forbidden|cannot access|not allowed|must request/i.test(
+								rawMsg
+							));
+					const errorType = restricted
+						? "restricted"
+						: looksPermission
+							? "permission"
+							: "runtime";
+					const error = restricted
+						? "CutSpel cannot run on this browser page."
+						: looksPermission
+							? isSafari
+								? "Allow CutSpel on this site in Safari's extension menu and try again."
+								: "CutSpel cannot run on this browser page."
+							: `CutSpel could not run on this page: ${rawMsg}`;
 					await Promise.resolve(
 						chromeApi.action.setTitle({
 							tabId,
-							title: "CutSpel cannot run on this browser page",
+							title: restricted
+								? "CutSpel cannot run on this browser page"
+								: looksPermission && isSafari
+									? "CutSpel needs website access in Safari"
+									: "CutSpel cannot run on this browser page",
 						})
 					).catch(() => {});
+					return { ok: false, errorType, error };
 				}
 			});
 		}
@@ -882,7 +949,7 @@ if (typeof importScripts === "function") {
 			});
 		}
 
-		async function getPopupStatus(tabId) {
+		async function getPopupStatus(tabId, fallbackUrl) {
 			let tab = null;
 			if (tabId === undefined && chromeApi.tabs && chromeApi.tabs.query) {
 				try {
@@ -895,25 +962,23 @@ if (typeof importScripts === "function") {
 				try {
 					tab = await chromeApi.tabs.get(tabId);
 				} catch {
-					tab = { id: tabId };
+					tab = { id: tabId, url: fallbackUrl || "" };
 				}
 			}
 			const resolvedId = tab && tab.id !== undefined ? tab.id : tabId;
-			const url = tab && typeof tab.url === "string" ? tab.url : "";
-			const restricted =
-				typeof url === "string" &&
-				url.length > 0 &&
-				!url.startsWith("http://") &&
-				!url.startsWith("https://");
+			const url =
+				(tab && typeof tab.url === "string" && tab.url) ||
+				(typeof fallbackUrl === "string" ? fallbackUrl : "");
+			const restricted = isRestrictedUrl(url);
 
-			if (resolvedId === undefined) {
-				return { tabId: null, cut: false, count: 0, url, restricted: true };
+			if (resolvedId === undefined || resolvedId === null) {
+				return { ok: false, tabId: null, cut: false, count: 0, url, restricted };
 			}
 			const state = await loadTabState(resolvedId);
 			const ping = await pingFrame0(resolvedId);
 			const cut = ping !== null ? ping.cut : Boolean(state.cut);
 			const count = cut ? (sumFrameCounts(state) || (ping && ping.count) || 0) : 0;
-			return { tabId: resolvedId, cut, count, url, restricted };
+			return { ok: true, tabId: resolvedId, cut, count, url, restricted };
 		}
 
 		function wireListeners() {
@@ -948,21 +1013,60 @@ if (typeof importScripts === "function") {
 					handleStateReport(message, sender);
 					return false;
 				}
+				if (message.action === "cutspel_sync_auto") {
+					syncAutoScript().then(sendResponse, (err) =>
+						sendResponse({
+							ok: false,
+							error: err && err.message ? err.message : "Could not register Automatic Mode.",
+						})
+					);
+					return true;
+				}
 				if (message.action === "cutspel_popup_status") {
-					getPopupStatus(message.tabId).then(sendResponse, () =>
-						sendResponse({ tabId: null, cut: false, count: 0, url: "", restricted: true })
+					getPopupStatus(message.tabId, message.url).then(sendResponse, () =>
+						sendResponse({
+							ok: false,
+							tabId: message.tabId ?? null,
+							cut: false,
+							count: 0,
+							url: message.url || "",
+							restricted: isRestrictedUrl(message.url),
+							errorType: "runtime",
+							error: "Could not read page state.",
+						})
 					);
 					return true;
 				}
 				if (message.action === "cutspel_popup_toggle") {
 					(async () => {
-						const before = await getPopupStatus(message.tabId);
-						if (before.tabId !== null) {
-							await handleActionClick({ id: before.tabId, url: before.url });
+						const before = await getPopupStatus(message.tabId, message.url);
+						if (before.tabId === null) {
+							return {
+								...before,
+								ok: false,
+								errorType: "restricted",
+								error: "No active webpage found.",
+							};
 						}
-						return getPopupStatus(before.tabId !== null ? before.tabId : message.tabId);
+						const toggleRes = await handleActionClick({ id: before.tabId, url: before.url });
+						const after = await getPopupStatus(before.tabId, before.url);
+						return {
+							...after,
+							ok: Boolean(toggleRes && toggleRes.ok),
+							errorType: toggleRes && !toggleRes.ok ? toggleRes.errorType : null,
+							error: toggleRes && !toggleRes.ok ? toggleRes.error : null,
+						};
 					})().then(sendResponse, () =>
-						sendResponse({ tabId: null, cut: false, count: 0, url: "", restricted: true })
+						sendResponse({
+							ok: false,
+							tabId: message.tabId ?? null,
+							cut: false,
+							count: 0,
+							url: message.url || "",
+							restricted: isRestrictedUrl(message.url),
+							errorType: "runtime",
+							error: "Could not toggle CutSpel on this page.",
+						})
 					);
 					return true;
 				}

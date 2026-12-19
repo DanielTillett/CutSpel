@@ -72,9 +72,16 @@ export function buildFirefoxManifest(chromeManifest) {
 	return ff;
 }
 
+export const SAFARI_FILES = [...RUNTIME_FILES, ...SAFARI_EXTRA_FILES];
+
 export function buildSafariManifest(chromeManifest) {
 	const sf = structuredClone(chromeManifest);
 	delete sf.minimum_chrome_version;
+	sf.browser_specific_settings = {
+		safari: {
+			strict_min_version: "16.4",
+		},
+	};
 	if (sf.options_page) {
 		sf.options_ui = {
 			page: sf.options_page,
@@ -107,7 +114,6 @@ function main() {
 	const chromeDir = path.join(DIST, "chrome");
 	const firefoxDir = path.join(DIST, "firefox");
 	const safariDir = path.join(DIST, "safari");
-	const safariFiles = [...RUNTIME_FILES, ...SAFARI_EXTRA_FILES];
 
 	copyFiles(chromeDir, RUNTIME_FILES);
 	fs.writeFileSync(
@@ -123,7 +129,7 @@ function main() {
 		"utf8"
 	);
 
-	copyFiles(safariDir, safariFiles);
+	copyFiles(safariDir, SAFARI_FILES);
 	fs.writeFileSync(
 		path.join(safariDir, "manifest.json"),
 		JSON.stringify(safariManifest, null, 4) + "\n",
@@ -131,18 +137,17 @@ function main() {
 	);
 
 	const xcodeResourcesDir = path.join(ROOT, "safari", "CutSpel", "Shared (Extension)", "Resources");
-	if (fs.existsSync(xcodeResourcesDir)) {
-		for (const rel of safariFiles) {
-			const src = path.join(safariDir, rel);
-			const dst = path.join(xcodeResourcesDir, rel);
-			fs.mkdirSync(path.dirname(dst), { recursive: true });
-			fs.copyFileSync(src, dst);
-		}
-		fs.copyFileSync(path.join(safariDir, "manifest.json"), path.join(xcodeResourcesDir, "manifest.json"));
+	if (fs.existsSync(path.dirname(xcodeResourcesDir))) {
+		copyFiles(xcodeResourcesDir, SAFARI_FILES);
+		fs.writeFileSync(
+			path.join(xcodeResourcesDir, "manifest.json"),
+			JSON.stringify(safariManifest, null, 4) + "\n",
+			"utf8"
+		);
 	}
 
 	console.log(
-		`Built dist/chrome (${RUNTIME_FILES.length + 1} files), dist/firefox (${RUNTIME_FILES.length + 1} files), and dist/safari (${safariFiles.length + 1} files).`
+		`Built dist/chrome (${RUNTIME_FILES.length + 1} files), dist/firefox (${RUNTIME_FILES.length + 1} files), and dist/safari (${SAFARI_FILES.length + 1} files).`
 	);
 }
 

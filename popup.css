@@ -6,10 +6,12 @@
 	--text: #1c2420;
 	--text-muted: #526058;
 	--border: #d5ded8;
-	--accent: #2e7d32;
-	--accent-hover: #246427;
+	--accent: #256829;
+	--accent-hover: #1d5421;
 	--accent-fg: #ffffff;
 	--accent-soft: #e2f2e4;
+	--danger: #b42318;
+	--danger-soft: #fdecec;
 	--radius: 10px;
 }
 
@@ -25,6 +27,8 @@
 		--accent-hover: #66bb6a;
 		--accent-fg: #0b1f0e;
 		--accent-soft: #1d3622;
+		--danger: #f97066;
+		--danger-soft: #3a1d1c;
 	}
 }
 
@@ -36,8 +40,8 @@
 
 body {
 	margin: 0;
-	min-width: 300px;
-	max-width: 360px;
+	width: 100%;
+	min-width: 280px;
 	font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 	font-size: 14px;
 	line-height: 1.4;
@@ -92,6 +96,17 @@ body {
 	color: var(--accent);
 }
 
+.error-banner {
+	margin: 0;
+	padding: 8px 10px;
+	border-radius: 8px;
+	background: var(--danger-soft);
+	color: var(--danger);
+	font-size: 0.82rem;
+	font-weight: 500;
+	line-height: 1.35;
+}
+
 .primary-btn,
 .secondary-btn,
 .mode-btn {
@@ -110,10 +125,6 @@ body {
 	font-weight: 700;
 	background: var(--accent);
 	color: var(--accent-fg);
-}
-
-.primary-btn:hover:not(:disabled) {
-	background: var(--accent-hover);
 }
 
 .primary-btn:disabled {
@@ -171,8 +182,8 @@ body {
 
 .secondary-btn {
 	width: 100%;
-	min-height: 40px;
-	padding: 8px 12px;
+	min-height: 44px;
+	padding: 10px 12px;
 	border: 1px solid var(--border);
 	background: var(--surface);
 	color: var(--text);
@@ -181,11 +192,17 @@ body {
 	text-align: left;
 }
 
-.secondary-btn:hover {
-	background: var(--surface-subtle);
-}
-
 .secondary-btn.is-excluded {
 	border-color: var(--accent);
 	background: var(--accent-soft);
+}
+
+@media (hover: hover) {
+	.primary-btn:hover:not(:disabled) {
+		background: var(--accent-hover);
+	}
+
+	.secondary-btn:hover {
+		background: var(--surface-subtle);
+	}
 }

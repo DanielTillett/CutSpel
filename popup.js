@@ -23,130 +23,328 @@
 */
 
 (function() {
-	const hostsLib = globalThis.__CUTSPEL_HOSTS;
-	const statusPill = document.getElementById("status-pill");
-	const toggleBtn = document.getElementById("toggle-btn");
-	const modeBtns = Array.from(document.querySelectorAll(".mode-btn[data-mode]"));
-	const excludeBtn = document.getElementById("exclude-btn");
-	const optionsBtn = document.getElementById("options-btn");
+	function createPopupController(doc, chromeApi, hostsLib, wordsBundle, win) {
+		const statusPill = doc.getElementById("status-pill");
+		const toggleBtn = doc.getElementById("toggle-btn");
+		const errorBanner = doc.getElementById("error-banner");
+		const modeBtns = Array.from(doc.querySelectorAll(".mode-btn[data-mode]"));
+		const excludeBtn = doc.getElementById("exclude-btn");
+		const optionsBtn = doc.getElementById("options-btn");
 
-	let currentTabId = undefined;
-	let currentHostname = null;
+		let currentTabId = undefined;
+		let currentTabUrl = "";
+		let currentHostname = null;
+		let refreshTimer = null;
 
-	function resolveMode(settings) {
-		const m = settings && settings.cutspel_mode;
-		if (m === "basic" || m === "intermediate" || m === "advanced") return m;
-		return settings && settings.cutspel_basic === "-1" ? "advanced" : "basic";
-	}
-
-	function renderMode(mode) {
-		for (const btn of modeBtns) {
-			btn.setAttribute("aria-checked", String(btn.dataset.mode === mode));
+		function resolveMode(settings) {
+			const m = settings && settings.cutspel_mode;
+			if (m === "basic" || m === "intermediate" || m === "advanced") return m;
+			return settings && settings.cutspel_basic === "-1" ? "advanced" : "basic";
 		}
-	}
 
-	function renderStatus(status) {
-		if (!status || status.restricted) {
-			statusPill.textContent = "Browser page";
-			statusPill.classList.remove("is-cut");
-			toggleBtn.textContent = "Unavailable on this page";
-			toggleBtn.disabled = true;
-			return;
-		}
-		currentTabId = status.tabId;
-		toggleBtn.disabled = false;
-		if (status.cut) {
-			const count = typeof status.count === "number" ? status.count : 0;
-			statusPill.textContent = count > 0
-				? `Cut · ${count.toLocaleString("en-US")} ${count === 1 ? "word" : "words"}`
-				: "Cut";
-			statusPill.classList.add("is-cut");
-			toggleBtn.textContent = "Restore Original";
-		} else {
-			statusPill.textContent = "Original";
-			statusPill.classList.remove("is-cut");
-			toggleBtn.textContent = "Cut This Page";
-		}
-	}
-
-	async function renderExcludeButton() {
-		if (!hostsLib || !currentHostname) {
-			excludeBtn.hidden = true;
-			return;
-		}
-		const settings = await chrome.storage.local.get("cutspel_excluded_hosts");
-		const list = hostsLib.normalizeHostList(settings.cutspel_excluded_hosts);
-		const matched = hostsLib.findMatchingPattern(currentHostname, list);
-		const target = matched || hostsLib.normalizeHostPattern(currentHostname) || currentHostname;
-		excludeBtn.hidden = false;
-		excludeBtn.classList.toggle("is-excluded", matched !== null);
-		excludeBtn.textContent = matched
-			? `✓ Excluded (${target}) — tap to re-enable`
-			: `Never cut ${target}`;
-	}
-
-	async function init() {
-		const [settings, status] = await Promise.all([
-			chrome.storage.local.get(["cutspel_mode", "cutspel_basic"]),
-			chrome.runtime.sendMessage({ action: "cutspel_popup_status" }).catch(() => null),
-		]);
-		renderMode(resolveMode(settings));
-		renderStatus(status);
-
-		if (status && status.url && hostsLib) {
-			currentHostname = hostsLib.extractHostname(status.url);
-			await renderExcludeButton();
-		}
-	}
-
-	toggleBtn.addEventListener("click", async () => {
-		toggleBtn.disabled = true;
-		try {
-			const next = await chrome.runtime.sendMessage({
-				action: "cutspel_popup_toggle",
-				tabId: currentTabId,
-			});
-			renderStatus(next);
-		} catch {
-			toggleBtn.disabled = false;
-		}
-	});
-
-	for (const btn of modeBtns) {
-		btn.addEventListener("click", async () => {
-			const nextMode = btn.dataset.mode;
-			renderMode(nextMode);
-			await chrome.storage.local.set({ cutspel_mode: nextMode });
-		});
-	}
-
-	excludeBtn.addEventListener("click", async () => {
-		if (!hostsLib || !currentHostname) return;
-		const settings = await chrome.storage.local.get("cutspel_excluded_hosts");
-		const list = hostsLib.normalizeHostList(settings.cutspel_excluded_hosts);
-		const matched = hostsLib.findMatchingPattern(currentHostname, list);
-		let nextList;
-		if (matched) {
-			nextList = list.filter((p) => p !== matched);
-		} else {
-			const norm = hostsLib.normalizeHostPattern(currentHostname);
-			if (!norm) return;
-			nextList = [...list, norm];
-		}
-		await chrome.storage.local.set({ cutspel_excluded_hosts: nextList });
-		await renderExcludeButton();
-	});
-
-	optionsBtn.addEventListener("click", async () => {
-		try {
-			await chrome.tabs.create({ url: chrome.runtime.getURL("options.html") });
-		} catch {
-			if (chrome.runtime.openOptionsPage) {
-				await chrome.runtime.openOptionsPage();
+		function showError(msg) {
+			if (!errorBanner) return;
+			if (msg) {
+				errorBanner.textContent = msg;
+				errorBanner.hidden = false;
+			} else {
+				errorBanner.textContent = "";
+				errorBanner.hidden = true;
 			}
 		}
-		window.close();
-	});
 
-	init();
+		function renderTierCounts() {
+			const meta = wordsBundle && wordsBundle.meta;
+			if (!meta) return;
+			const counts = {
+				basic: meta.basicCount,
+				intermediate: meta.intermediateCount,
+				advanced: meta.totalCount,
+			};
+			for (const btn of modeBtns) {
+				const el = btn.querySelector("[data-count]");
+				const n = counts[btn.dataset.mode];
+				if (el && typeof n === "number") {
+					el.textContent = n.toLocaleString("en-US");
+				}
+			}
+		}
+
+		function renderMode(mode) {
+			for (const btn of modeBtns) {
+				const active = btn.dataset.mode === mode;
+				btn.setAttribute("aria-checked", String(active));
+				btn.setAttribute("tabindex", active ? "0" : "-1");
+			}
+		}
+
+		function renderStatus(status) {
+			if (!status) {
+				statusPill.textContent = "Unavailable";
+				statusPill.classList.remove("is-cut");
+				toggleBtn.textContent = "Cut This Page";
+				toggleBtn.disabled = false;
+				showError("Could not connect to CutSpel background service.");
+				return;
+			}
+
+			if (status.tabId !== undefined && status.tabId !== null) {
+				currentTabId = status.tabId;
+			}
+			if (typeof status.url === "string" && status.url) {
+				currentTabUrl = status.url;
+			}
+
+			if (status.restricted) {
+				statusPill.textContent = "Browser page";
+				statusPill.classList.remove("is-cut");
+				toggleBtn.textContent = "Unavailable on this page";
+				toggleBtn.disabled = true;
+				showError(status.error || "");
+				return;
+			}
+
+			toggleBtn.disabled = false;
+			if (status.cut) {
+				const count = typeof status.count === "number" ? status.count : 0;
+				statusPill.textContent =
+					count > 0
+						? `Cut · ${count.toLocaleString("en-US")} ${count === 1 ? "word" : "words"}`
+						: "Cut";
+				statusPill.classList.add("is-cut");
+				toggleBtn.textContent = "Restore Original";
+			} else {
+				statusPill.textContent = "Original";
+				statusPill.classList.remove("is-cut");
+				toggleBtn.textContent = "Cut This Page";
+			}
+
+			if (status.ok === false && status.error) {
+				showError(status.error);
+			} else {
+				showError("");
+			}
+		}
+
+		async function renderExcludeButton() {
+			if (!hostsLib || !currentHostname) {
+				excludeBtn.hidden = true;
+				return;
+			}
+			try {
+				const settings = await chromeApi.storage.local.get("cutspel_excluded_hosts");
+				const list = hostsLib.normalizeHostList(settings.cutspel_excluded_hosts);
+				const matched = hostsLib.findMatchingPattern(currentHostname, list);
+				const target = matched || hostsLib.normalizeHostPattern(currentHostname) || currentHostname;
+				excludeBtn.hidden = false;
+				excludeBtn.classList.toggle("is-excluded", matched !== null);
+				excludeBtn.textContent = matched
+					? `✓ Excluded (${target}) — tap to re-enable`
+					: `Never cut ${target}`;
+			} catch {
+				excludeBtn.hidden = true;
+			}
+		}
+
+		async function queryActiveTab() {
+			if (!chromeApi.tabs || typeof chromeApi.tabs.query !== "function") return null;
+			try {
+				const tabs = await chromeApi.tabs.query({ active: true, currentWindow: true });
+				return tabs && tabs[0] ? tabs[0] : null;
+			} catch {
+				return null;
+			}
+		}
+
+		async function refreshStatus() {
+			try {
+				const status = await chromeApi.runtime.sendMessage({
+					action: "cutspel_popup_status",
+					tabId: currentTabId,
+					url: currentTabUrl,
+				});
+				renderStatus(status);
+				if (status && status.url && hostsLib) {
+					const nextHost = hostsLib.extractHostname(status.url);
+					if (nextHost !== currentHostname) {
+						currentHostname = nextHost;
+						await renderExcludeButton();
+					}
+				}
+			} catch {
+				renderStatus(null);
+			}
+		}
+
+		function scheduleRefresh(delayMs) {
+			if (refreshTimer !== null) {
+				clearTimeout(refreshTimer);
+			}
+			refreshTimer = setTimeout(() => {
+				refreshTimer = null;
+				refreshStatus();
+			}, delayMs);
+		}
+
+		async function selectMode(nextMode) {
+			renderMode(nextMode);
+			try {
+				await chromeApi.storage.local.set({ cutspel_mode: nextMode });
+				scheduleRefresh(120);
+			} catch {
+				showError("Could not save spelling mode.");
+			}
+		}
+
+		async function init() {
+			renderTierCounts();
+			try {
+				const activeTab = await queryActiveTab();
+				if (activeTab) {
+					if (activeTab.id !== undefined) currentTabId = activeTab.id;
+					if (typeof activeTab.url === "string") currentTabUrl = activeTab.url;
+				}
+				const [settings, status] = await Promise.all([
+					chromeApi.storage.local.get(["cutspel_mode", "cutspel_basic"]),
+					chromeApi.runtime
+						.sendMessage({
+							action: "cutspel_popup_status",
+							tabId: currentTabId,
+							url: currentTabUrl,
+						})
+						.catch(() => null),
+				]);
+				renderMode(resolveMode(settings));
+				renderStatus(status);
+
+				const resolvedUrl = (status && status.url) || currentTabUrl;
+				if (resolvedUrl && hostsLib) {
+					currentHostname = hostsLib.extractHostname(resolvedUrl);
+					await renderExcludeButton();
+				}
+			} catch {
+				renderStatus(null);
+			}
+		}
+
+		toggleBtn.addEventListener("click", async () => {
+			toggleBtn.disabled = true;
+			showError("");
+			try {
+				const next = await chromeApi.runtime.sendMessage({
+					action: "cutspel_popup_toggle",
+					tabId: currentTabId,
+					url: currentTabUrl,
+				});
+				renderStatus(next);
+				if (next && next.ok) {
+					scheduleRefresh(150);
+				}
+			} catch {
+				toggleBtn.disabled = false;
+				showError("Could not toggle CutSpel on this page.");
+			}
+		});
+
+		for (let i = 0; i < modeBtns.length; i++) {
+			const btn = modeBtns[i];
+			btn.addEventListener("click", () => {
+				selectMode(btn.dataset.mode);
+			});
+			btn.addEventListener("keydown", (e) => {
+				let nextIdx = -1;
+				if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+					nextIdx = (i + 1) % modeBtns.length;
+				} else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+					nextIdx = (i - 1 + modeBtns.length) % modeBtns.length;
+				} else if (e.key === "Home") {
+					nextIdx = 0;
+				} else if (e.key === "End") {
+					nextIdx = modeBtns.length - 1;
+				}
+				if (nextIdx !== -1) {
+					e.preventDefault();
+					const target = modeBtns[nextIdx];
+					if (target.focus) target.focus();
+					selectMode(target.dataset.mode);
+				}
+			});
+		}
+
+		excludeBtn.addEventListener("click", async () => {
+			if (!hostsLib || !currentHostname) return;
+			try {
+				const settings = await chromeApi.storage.local.get("cutspel_excluded_hosts");
+				const list = hostsLib.normalizeHostList(settings.cutspel_excluded_hosts);
+				const matched = hostsLib.findMatchingPattern(currentHostname, list);
+				let nextList;
+				if (matched) {
+					nextList = list.filter((p) => p !== matched);
+				} else {
+					const norm = hostsLib.normalizeHostPattern(currentHostname);
+					if (!norm) return;
+					nextList = [...list, norm];
+				}
+				await chromeApi.storage.local.set({ cutspel_excluded_hosts: nextList });
+				await renderExcludeButton();
+				scheduleRefresh(120);
+			} catch {
+				showError("Could not update excluded sites.");
+			}
+		});
+
+		optionsBtn.addEventListener("click", async () => {
+			try {
+				await chromeApi.tabs.create({ url: chromeApi.runtime.getURL("options.html") });
+			} catch {
+				if (chromeApi.runtime && chromeApi.runtime.openOptionsPage) {
+					try {
+						await chromeApi.runtime.openOptionsPage();
+					} catch {
+						showError("Could not open Options page.");
+						return;
+					}
+				}
+			}
+			if (win && typeof win.close === "function") {
+				win.close();
+			}
+		});
+
+		if (chromeApi.storage && chromeApi.storage.onChanged) {
+			chromeApi.storage.onChanged.addListener((changes, area) => {
+				if (area === "session") {
+					if (currentTabId !== undefined && changes[`tab_${currentTabId}`]) {
+						scheduleRefresh(40);
+					}
+					return;
+				}
+				if (area === "local") {
+					if (changes.cutspel_mode) {
+						renderMode(resolveMode({ cutspel_mode: changes.cutspel_mode.newValue }));
+						scheduleRefresh(100);
+					}
+					if (changes.cutspel_excluded_hosts) {
+						renderExcludeButton();
+						scheduleRefresh(100);
+					}
+				}
+			});
+		}
+
+		return { init, refreshStatus, renderMode, renderStatus, renderExcludeButton };
+	}
+
+	globalThis.__CUTSPEL_CREATE_POPUP = createPopupController;
+
+	if (typeof document !== "undefined" && typeof chrome !== "undefined" && chrome.runtime) {
+		const ctrl = createPopupController(
+			document,
+			chrome,
+			globalThis.__CUTSPEL_HOSTS,
+			globalThis.__CUTSPEL_WORDS,
+			typeof window !== "undefined" ? window : null
+		);
+		ctrl.init();
+	}
 })();

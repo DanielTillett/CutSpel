@@ -117,6 +117,10 @@ function createMockOptionsEnv({ initialLocal = {}, hasAllSites = false, removeRe
 	};
 
 	const chrome = {
+		runtime: {
+			getURL: (rel) => `chrome-extension://testid/${rel || ""}`,
+			sendMessage: async (msg) => (msg && msg.action === "cutspel_sync_auto" ? { ok: true } : null),
+		},
 		permissions: {
 			contains: async () => permissionGranted,
 			request: async () => {

@@ -11,6 +11,8 @@ const ROOT = path.resolve(__dirname, "..");
 function createMockChrome({
 	initialLocal = {},
 	initialSync = null,
+	emitStorageEvents = false,
+	failSyncWrites = false,
 	hasAllSites = false,
 	failNextRegister = false,
 	restrictedTabs = new Set(),
@@ -26,8 +28,20 @@ function createMockChrome({
 	const menuState = new Map();
 	const createdTabs = [];
 	const messageListeners = [];
+	const storageListeners = [];
 	let popupUrl = "";
 	let registerShouldFail = failNextRegister;
+	let syncShouldFail = failSyncWrites;
+	let syncGetShouldFail = false;
+	let localWriteCount = 0;
+	let syncWriteCount = 0;
+
+	function emitChanges(area, changes) {
+		if (!emitStorageEvents || Object.keys(changes).length === 0) return;
+		for (const fn of storageListeners) {
+			fn(changes, area);
+		}
+	}
 
 	const chromeApi = {
 		runtime: {
@@ -56,7 +70,13 @@ function createMockChrome({
 					return out;
 				},
 				set: async (obj) => {
-					Object.assign(local, obj);
+					localWriteCount++;
+					const changes = {};
+					for (const [k, v] of Object.entries(obj)) {
+						changes[k] = { oldValue: local[k], newValue: v };
+						local[k] = v;
+					}
+					emitChanges("local", changes);
 				},
 				remove: async (keys) => {
 					for (const k of Array.isArray(keys) ? keys : [keys]) {
@@ -68,6 +88,9 @@ function createMockChrome({
 				? {
 						sync: {
 							get: async (keys) => {
+								if (syncGetShouldFail) {
+									throw new Error("Transient sync read failure");
+								}
 								const out = {};
 								for (const k of Array.isArray(keys) ? keys : [keys]) {
 									if (k in syncStore) out[k] = syncStore[k];
@@ -75,7 +98,16 @@ function createMockChrome({
 								return out;
 							},
 							set: async (obj) => {
-								Object.assign(syncStore, obj);
+								syncWriteCount++;
+								if (syncShouldFail) {
+									throw new Error("QUOTA_BYTES quota exceeded");
+								}
+								const changes = {};
+								for (const [k, v] of Object.entries(obj)) {
+									changes[k] = { oldValue: syncStore[k], newValue: v };
+									syncStore[k] = v;
+								}
+								emitChanges("sync", changes);
 							},
 						},
 				  }
@@ -90,7 +122,11 @@ function createMockChrome({
 				set: async (obj) => Object.assign(session, obj),
 				remove: async (key) => delete session[key],
 			},
-			onChanged: { addListener() {} },
+			onChanged: {
+				addListener(fn) {
+					storageListeners.push(fn);
+				},
+			},
 		},
 		scripting: {
 			getRegisteredContentScripts: async ({ ids }) =>
@@ -215,6 +251,13 @@ function createMockChrome({
 		menuState,
 		createdTabs,
 		sendRuntimeMessage,
+		setSyncShouldFail: (v) => {
+			syncShouldFail = v;
+		},
+		setSyncGetShouldFail: (v) => {
+			syncGetShouldFail = v;
+		},
+		getWriteCounts: () => ({ localWriteCount, syncWriteCount }),
 		getPopupUrl: () => popupUrl,
 	};
 }
@@ -517,36 +560,100 @@ test("buildSafariManifest emits Safari MV3 manifests (macOS 1-click and iOS stat
 	assert.equal(sfIos.action.default_popup, "popup.html");
 });
 
-test("storage.sync restores preferences on second device install, syncs bidirectionally without loops, and keeps cutspel_auto device-local", async () => {
-	const { sw, local, syncStore } = loadSW({
+test("storage.sync converges without loops under conflicting edits, survives quota failures, preserves newer cloud settings on update, and is skipped on Safari", async () => {
+	// 1. Fresh install pulls synced preferences and keeps cutspel_auto device-local
+	const dev2 = loadSW({
 		initialSync: {
 			cutspel_mode: "intermediate",
 			cutspel_show_badge: false,
 			cutspel_excluded_hosts: ["google.*", "docs.example.com"],
 			cutspel_ignored_words: ["apple", "reading"],
-			cutspel_auto: true, // must NOT be pulled across devices!
+			cutspel_auto: true,
+			cutspel_sync_ts: 1000,
 		},
+		emitStorageEvents: true,
 	});
-	await sw.handleInstalled({ reason: "install" });
-	assert.equal(local.cutspel_mode, "intermediate");
-	assert.equal(local.cutspel_show_badge, false);
-	assert.deepEqual(Array.from(local.cutspel_excluded_hosts), ["google.*", "docs.example.com"]);
-	assert.deepEqual(Array.from(local.cutspel_ignored_words), ["apple", "reading"]);
-	assert.equal(local.cutspel_auto, false);
+	dev2.sw.wireListeners();
+	await dev2.sw.handleInstalled({ reason: "install" });
+	assert.equal(dev2.local.cutspel_mode, "intermediate");
+	assert.equal(dev2.local.cutspel_show_badge, false);
+	assert.deepEqual(Array.from(dev2.local.cutspel_excluded_hosts), ["google.*", "docs.example.com"]);
+	assert.deepEqual(Array.from(dev2.local.cutspel_ignored_words), ["apple", "reading"]);
+	assert.equal(dev2.local.cutspel_auto, false);
 
-	// Local edit pushes to storage.sync
-	local.cutspel_mode = "advanced";
-	sw.handleStorageChanged({ cutspel_mode: { oldValue: "intermediate", newValue: "advanced" } }, "local");
-	await new Promise((r) => setTimeout(r, 15));
-	assert.equal(syncStore.cutspel_mode, "advanced");
+	// 2. Simultaneous conflicting edits on local & sync converge cleanly with bounded writes (ZERO endless loop)
+	const beforeCounts = dev2.getWriteCounts();
+	await Promise.all([
+		dev2.chromeApi.storage.local.set({ cutspel_mode: "advanced" }),
+		dev2.chromeApi.storage.sync.set({ cutspel_mode: "basic", cutspel_sync_ts: 1001 }),
+	]);
+	await new Promise((r) => setTimeout(r, 40));
+	assert.equal(dev2.local.cutspel_mode, dev2.syncStore.cutspel_mode);
+	const afterCounts = dev2.getWriteCounts();
+	assert.ok(afterCounts.localWriteCount - beforeCounts.localWriteCount < 8, "Local writes must stay bounded");
+	assert.ok(afterCounts.syncWriteCount - beforeCounts.syncWriteCount < 6, "Sync writes must stay bounded");
 
-	// Remote sync edit pulls into storage.local
-	sw.handleStorageChanged(
-		{ cutspel_ignored_words: { oldValue: ["apple", "reading"], newValue: ["apple", "reading", "swift"] } },
-		"sync"
-	);
-	await new Promise((r) => setTimeout(r, 15));
-	assert.deepEqual(Array.from(local.cutspel_ignored_words), ["apple", "reading", "swift"]);
+	// 3. Quota failure preserves local preferences across startup and retries upload once quota clears
+	dev2.setSyncShouldFail(true);
+	await dev2.chromeApi.storage.local.set({ cutspel_excluded_hosts: ["google.*", "newsite.org"] });
+	await new Promise((r) => setTimeout(r, 30));
+	assert.equal(dev2.local.cutspel_sync_dirty, true);
+	// Simulate restart reconciliation while quota still failing -> must NOT revert local to stale cloud list
+	await dev2.sw.reconcileCloudSync({ trigger: "startup" });
+	assert.deepEqual(Array.from(dev2.local.cutspel_excluded_hosts), ["google.*", "newsite.org"]);
+	// Quota clears -> startup reconcile retries pushing local to cloud
+	dev2.setSyncShouldFail(false);
+	await dev2.sw.reconcileCloudSync({ trigger: "startup" });
+	assert.deepEqual(Array.from(dev2.syncStore.cutspel_excluded_hosts), ["google.*", "newsite.org"]);
+	assert.equal(dev2.local.cutspel_sync_dirty, false);
+
+	// 4. Legacy update missing cutspel_ignored_words must NOT let default seeding overwrite newer cloud settings
+	const updater = loadSW({
+		initialLocal: {
+			cutspel_mode: "basic",
+			cutspel_show_badge: true,
+			cutspel_excluded_hosts: ["google.*"],
+			// intentionally missing cutspel_ignored_words and cutspel_sync_ts (legacy v1.1 profile)
+		},
+		initialSync: {
+			cutspel_mode: "advanced",
+			cutspel_show_badge: false,
+			cutspel_excluded_hosts: ["google.*", "work.example.com"],
+			cutspel_ignored_words: ["swift"],
+			cutspel_sync_ts: 9999,
+		},
+		emitStorageEvents: true,
+	});
+	updater.sw.wireListeners();
+	await updater.sw.handleInstalled({ reason: "update" });
+	assert.equal(updater.local.cutspel_mode, "advanced");
+	assert.equal(updater.syncStore.cutspel_mode, "advanced");
+	assert.deepEqual(Array.from(updater.local.cutspel_ignored_words), ["swift"]);
+	assert.deepEqual(Array.from(updater.syncStore.cutspel_ignored_words), ["swift"]);
+
+	// 5. Failed sync.get() during local edit still marks dirty & preserves local edit across startup
+	dev2.setSyncGetShouldFail(true);
+	await dev2.chromeApi.storage.local.set({ cutspel_ignored_words: ["apple", "keepme"] });
+	await new Promise((r) => setTimeout(r, 25));
+	assert.equal(dev2.local.cutspel_sync_dirty, true);
+	dev2.setSyncGetShouldFail(false);
+	await dev2.sw.reconcileCloudSync({ trigger: "startup" });
+	assert.deepEqual(Array.from(dev2.local.cutspel_ignored_words), ["apple", "keepme"]);
+	assert.deepEqual(Array.from(dev2.syncStore.cutspel_ignored_words), ["apple", "keepme"]);
+	assert.equal(dev2.local.cutspel_sync_dirty, false);
+
+	// 6. Safari runtime skips storage.sync completely (Apple does not sync storage.sync across iCloud)
+	const safari = loadSW({
+		initialLocal: { cutspel_mode: "basic" },
+		initialSync: { cutspel_mode: "advanced", cutspel_sync_ts: 99999 },
+		extensionOrigin: "safari-web-extension://test-safari-nosync/",
+		platformOs: "mac",
+		emitStorageEvents: true,
+	});
+	safari.sw.wireListeners();
+	await safari.sw.handleInstalled({ reason: "install" });
+	assert.equal(safari.local.cutspel_mode, "basic");
+	assert.equal(safari.getWriteCounts().syncWriteCount, 0);
 });
 
 test("Safari runtime omits matchOriginAsFallback, exposes page/selection/link menu, handles iPadOS/missing APIs, and returns structured popup toggle errors", async () => {
@@ -569,12 +676,20 @@ test("Safari runtime omits matchOriginAsFallback, exposes page/selection/link me
 	assert.equal(mac.createdTabs.length, 1);
 	assert.equal(mac.createdTabs[0].url, "safari-web-extension://test-safari-id/options.html");
 
-	// iPadOS / Safari without contextMenus enables popup.html
+	// macOS Safari never overrides its static 1-click toggle even if contextMenus is absent or platformInfo is empty
+	const macNoMenu = loadSW({
+		extensionOrigin: "safari-web-extension://test-mac-nomenu/",
+		platformOs: "",
+	});
+	macNoMenu.chromeApi.contextMenus = undefined;
+	await macNoMenu.sw.configurePlatformAction();
+	assert.equal(macNoMenu.getPopupUrl(), "");
+
+	// iPadOS runtime fallback still enables popup.html
 	const ipad = loadSW({
 		extensionOrigin: "safari-web-extension://test-ipad-id/",
-		platformOs: "mac",
+		platformOs: "ipados",
 	});
-	ipad.chromeApi.contextMenus = undefined;
 	await ipad.sw.configurePlatformAction();
 	assert.equal(ipad.getPopupUrl(), "popup.html");
 

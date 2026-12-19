@@ -48,6 +48,10 @@ if (typeof importScripts === "function") {
 		"cutspel_excluded_hosts",
 		"cutspel_ignored_words",
 	]);
+	const SYNC_TS_KEY = "cutspel_sync_ts";
+	const SYNC_DIRTY_KEY = "cutspel_sync_dirty";
+	const LOCAL_SYNC_READ_KEYS = Object.freeze([...SYNCED_KEYS, SYNC_TS_KEY, SYNC_DIRTY_KEY]);
+	const CLOUD_SYNC_READ_KEYS = Object.freeze([...SYNCED_KEYS, SYNC_TS_KEY]);
 	const BADGE_BG_COLOR = "#2e7d32";
 	const BADGE_TEXT_COLOR = "#ffffff";
 
@@ -137,6 +141,7 @@ if (typeof importScripts === "function") {
 		const tabQueues = new Map(); // tabId -> Promise
 		let syncQueue = Promise.resolve();
 		let cloudSyncQueue = Promise.resolve();
+		let suppressLocalSyncPush = false;
 		let cachedShowBadge = null;
 		let menuRefreshSeq = 0;
 
@@ -166,99 +171,153 @@ if (typeof importScripts === "function") {
 			return undefined;
 		}
 
-		function reconcileCloudSync({ preferSync = true } = {}) {
-			if (!chromeApi.storage || !chromeApi.storage.sync) {
+		function canCloudSync() {
+			// Safari's storage.sync is local-only and does not sync across iCloud; keep Safari strictly on storage.local.
+			return !isSafari && Boolean(chromeApi.storage && chromeApi.storage.sync);
+		}
+
+		function extractSyncedSnapshot(obj) {
+			const out = {};
+			for (const key of SYNCED_KEYS) {
+				const clean = sanitizeSyncedValue(key, obj && obj[key]);
+				if (clean !== undefined) out[key] = clean;
+			}
+			return out;
+		}
+
+		function snapshotsEqual(a, b) {
+			for (const key of SYNCED_KEYS) {
+				if (!valuesEqual(a[key], b[key])) return false;
+			}
+			return true;
+		}
+
+		function hasAnySyncedKey(snap) {
+			return Object.keys(snap).length > 0;
+		}
+
+		function readTs(obj) {
+			return obj && typeof obj[SYNC_TS_KEY] === "number" && Number.isFinite(obj[SYNC_TS_KEY])
+				? obj[SYNC_TS_KEY]
+				: 0;
+		}
+
+		function reconcileCloudSync({ trigger = "reconcile" } = {}) {
+			if (!canCloudSync()) {
 				return Promise.resolve();
 			}
 			return enqueueCloudSync(async () => {
 				try {
-					const [localData, syncData] = await Promise.all([
-						chromeApi.storage.local.get(SYNCED_KEYS),
-						chromeApi.storage.sync.get(SYNCED_KEYS),
-					]);
-					const toLocal = {};
-					const toSync = {};
+					const localData = await chromeApi.storage.local.get(LOCAL_SYNC_READ_KEYS);
+					const localSnap = extractSyncedSnapshot(localData);
+					const localTs = readTs(localData);
+					const localDirty = Boolean(localData && localData[SYNC_DIRTY_KEY]);
+					const hasLocal = hasAnySyncedKey(localSnap);
 
-					for (const key of SYNCED_KEYS) {
-						const syncVal = sanitizeSyncedValue(key, syncData && syncData[key]);
-						const localVal = sanitizeSyncedValue(key, localData && localData[key]);
+					let syncData = null;
+					let syncReadFailed = false;
+					try {
+						syncData = await chromeApi.storage.sync.get(CLOUD_SYNC_READ_KEYS);
+					} catch {
+						syncReadFailed = true;
+					}
 
-						if (syncVal !== undefined && (preferSync || localVal === undefined)) {
-							if (!valuesEqual(localVal, syncVal)) {
-								toLocal[key] = syncVal;
+					// If a local edit occurred while cloud read failed, mark dirty + stamp timestamp BEFORE returning
+					// so a later startup never overwrites the user's edit with stale cloud values.
+					if (syncReadFailed) {
+						if (trigger === "local" && hasLocal) {
+							const nextTs = Math.max(Date.now(), localTs + 1);
+							await chromeApi.storage.local.set({ [SYNC_TS_KEY]: nextTs, [SYNC_DIRTY_KEY]: true });
+						}
+						return;
+					}
+
+					const syncSnap = extractSyncedSnapshot(syncData);
+					const syncTs = readTs(syncData);
+					const hasSync = hasAnySyncedKey(syncSnap);
+
+					// Case 1: Local edit occurred (user changed a setting locally)
+					if (trigger === "local") {
+						if (!hasLocal) return;
+						// Already converged with cloud (e.g. local write was triggered by pulling from cloud)
+						if (snapshotsEqual(localSnap, syncSnap) && !localDirty) {
+							if (localTs < syncTs) {
+								await chromeApi.storage.local.set({ [SYNC_TS_KEY]: syncTs, [SYNC_DIRTY_KEY]: false });
 							}
-						} else if (localVal !== undefined && !valuesEqual(syncVal, localVal)) {
-							toSync[key] = localVal;
+							return;
+						}
+						const nextTs = Math.max(Date.now(), localTs + 1, syncTs + 1);
+						// Persist timestamp + dirty flag first so quota/offline failure never loses local edits
+						await chromeApi.storage.local.set({ [SYNC_TS_KEY]: nextTs, [SYNC_DIRTY_KEY]: true });
+						try {
+							await chromeApi.storage.sync.set({ ...localSnap, [SYNC_TS_KEY]: nextTs });
+							await chromeApi.storage.local.set({ [SYNC_DIRTY_KEY]: false });
+						} catch {
+							// Keep SYNC_DIRTY_KEY=true; next startup/reconcile will retry uploading localSnap
+						}
+						return;
+					}
+
+					// Case 2: Remote sync change or startup/install/update reconciliation
+					// If an earlier local upload failed (dirty) and cloud hasn't superseded it, retry pushing local
+					if (localDirty && hasLocal && localTs >= syncTs) {
+						try {
+							const pushTs = localTs || Math.max(Date.now(), syncTs + 1);
+							await chromeApi.storage.sync.set({ ...localSnap, [SYNC_TS_KEY]: pushTs });
+							await chromeApi.storage.local.set({ [SYNC_TS_KEY]: pushTs, [SYNC_DIRTY_KEY]: false });
+						} catch {
+							// Still offline/over quota: preserve local values intact
+						}
+						return;
+					}
+
+					// Fresh install or cloud has data while local is empty -> pull cloud
+					if (hasSync && !hasLocal) {
+						const pullTs = syncTs || Date.now();
+						await chromeApi.storage.local.set({ ...syncSnap, [SYNC_TS_KEY]: pullTs, [SYNC_DIRTY_KEY]: false });
+						return;
+					}
+
+					// Local has data while cloud is empty (first device / legacy upgrade) -> seed cloud
+					if (hasLocal && !hasSync) {
+						const seedTs = localTs || Date.now();
+						await chromeApi.storage.local.set({ [SYNC_TS_KEY]: seedTs, [SYNC_DIRTY_KEY]: true });
+						try {
+							await chromeApi.storage.sync.set({ ...localSnap, [SYNC_TS_KEY]: seedTs });
+							await chromeApi.storage.local.set({ [SYNC_DIRTY_KEY]: false });
+						} catch {
+							// Retry later
+						}
+						return;
+					}
+
+					if (!hasLocal && !hasSync) return;
+
+					// Both have data: deterministic timestamp resolution (sync wins ties so simultaneous edits converge in 1 step)
+					if (snapshotsEqual(localSnap, syncSnap)) {
+						const convergedTs = Math.max(localTs, syncTs);
+						if (localTs !== convergedTs || localDirty) {
+							await chromeApi.storage.local.set({ [SYNC_TS_KEY]: convergedTs, [SYNC_DIRTY_KEY]: false });
+						}
+						return;
+					}
+
+					if (syncTs >= localTs || (syncTs === 0 && localTs === 0 && trigger !== "update")) {
+						const pullTs = syncTs || Date.now();
+						const mergedLocal = { ...localSnap, ...syncSnap };
+						await chromeApi.storage.local.set({ ...mergedLocal, [SYNC_TS_KEY]: pullTs, [SYNC_DIRTY_KEY]: false });
+					} else {
+						// localTs > syncTs: push newer local snapshot to cloud
+						await chromeApi.storage.local.set({ [SYNC_DIRTY_KEY]: true });
+						try {
+							await chromeApi.storage.sync.set({ ...localSnap, [SYNC_TS_KEY]: localTs });
+							await chromeApi.storage.local.set({ [SYNC_DIRTY_KEY]: false });
+						} catch {
+							// Keep dirty=true for retry
 						}
 					}
-
-					if (Object.keys(toLocal).length > 0) {
-						await chromeApi.storage.local.set(toLocal);
-					}
-					if (Object.keys(toSync).length > 0) {
-						await chromeApi.storage.sync.set(toSync);
-					}
 				} catch {
-					// storage.sync unavailable or quota exceeded; local remains authoritative
-				}
-			});
-		}
-
-		function pushLocalChangesToSync(changes) {
-			if (!chromeApi.storage || !chromeApi.storage.sync) return Promise.resolve();
-			const candidate = {};
-			for (const key of SYNCED_KEYS) {
-				if (changes[key] && changes[key].newValue !== undefined) {
-					const clean = sanitizeSyncedValue(key, changes[key].newValue);
-					if (clean !== undefined) candidate[key] = clean;
-				}
-			}
-			const keys = Object.keys(candidate);
-			if (keys.length === 0) return Promise.resolve();
-
-			return enqueueCloudSync(async () => {
-				try {
-					const currentSync = await chromeApi.storage.sync.get(keys);
-					const toWrite = {};
-					for (const key of keys) {
-						if (!valuesEqual(currentSync && currentSync[key], candidate[key])) {
-							toWrite[key] = candidate[key];
-						}
-					}
-					if (Object.keys(toWrite).length > 0) {
-						await chromeApi.storage.sync.set(toWrite);
-					}
-				} catch {
-					// ignore sync write/quota errors
-				}
-			});
-		}
-
-		function pullSyncChangesToLocal(changes) {
-			const candidate = {};
-			for (const key of SYNCED_KEYS) {
-				if (changes[key] && changes[key].newValue !== undefined) {
-					const clean = sanitizeSyncedValue(key, changes[key].newValue);
-					if (clean !== undefined) candidate[key] = clean;
-				}
-			}
-			const keys = Object.keys(candidate);
-			if (keys.length === 0) return Promise.resolve();
-
-			return enqueueCloudSync(async () => {
-				try {
-					const currentLocal = await chromeApi.storage.local.get(keys);
-					const toWrite = {};
-					for (const key of keys) {
-						if (!valuesEqual(currentLocal && currentLocal[key], candidate[key])) {
-							toWrite[key] = candidate[key];
-						}
-					}
-					if (Object.keys(toWrite).length > 0) {
-						await chromeApi.storage.local.set(toWrite);
-					}
-				} catch {
-					// ignore local write errors
+					// storage.sync unavailable; local remains authoritative
 				}
 			});
 		}
@@ -518,13 +577,9 @@ if (typeof importScripts === "function") {
 			try {
 				const info = await getPlatformInfoSafe(chromeApi);
 				const os = info && typeof info.os === "string" ? info.os.toLowerCase() : "";
-				const missingContextMenus = !chromeApi.contextMenus || !chromeApi.contextMenus.create;
-				// Use touch popup on iOS/iPadOS, or on Safari whenever not macOS or contextMenus is absent
-				const shouldUsePopup =
-					os === "ios" ||
-					os === "ipados" ||
-					(isSafari && (os !== "mac" || missingContextMenus));
-				if (shouldUsePopup) {
+				// iOS/iPadOS Extension manifest declares default_popup statically; this only acts as a
+				// runtime fallback for iOS/iPadOS without ever overriding macOS's 1-click toolbar toggle.
+				if (os === "ios" || os === "ipados") {
 					await Promise.resolve(chromeApi.action.setPopup({ popup: "popup.html" })).catch(() => {});
 				}
 			} catch {
@@ -977,67 +1032,70 @@ if (typeof importScripts === "function") {
 
 		async function handleInstalled(details) {
 			const isFreshInstall = Boolean(details && details.reason === "install");
-			if (isFreshInstall) {
-				// On a fresh install on a second device (e.g. iPhone after Mac), restore synced preferences first
-				await reconcileCloudSync({ preferSync: true });
-			}
+			suppressLocalSyncPush = true;
+			try {
+				// Reconcile cloud BEFORE writing migration defaults so default seeding never stamps over newer cloud settings
+				await reconcileCloudSync({ trigger: isFreshInstall ? "install" : "update" });
 
-			const [settings, hasAllSites] = await Promise.all([
-				chromeApi.storage.local.get([
-					"cutspel_mode",
-					"cutspel_basic",
-					"cutspel_auto",
+				const [settings, hasAllSites] = await Promise.all([
+					chromeApi.storage.local.get([
+						"cutspel_mode",
+						"cutspel_basic",
+						"cutspel_auto",
+						"cutspel_runmode",
+						"cutspel_show_badge",
+						"cutspel_excluded_hosts",
+						"cutspel_ignored_words",
+					]),
+					chromeApi.permissions.contains(ALL_SITES),
+				]);
+
+				const updates = {};
+
+				if (
+					settings.cutspel_mode !== "basic" &&
+					settings.cutspel_mode !== "intermediate" &&
+					settings.cutspel_mode !== "advanced"
+				) {
+					updates.cutspel_mode = settings.cutspel_basic === "-1" ? "advanced" : "basic";
+				}
+
+				if (settings.cutspel_auto === undefined) {
+					const legacyOff =
+						typeof settings.cutspel_runmode === "string" &&
+						settings.cutspel_runmode.toUpperCase() === "OFF";
+					updates.cutspel_auto =
+						Boolean(details && details.reason === "update") && hasAllSites && !legacyOff;
+				}
+
+				if (settings.cutspel_show_badge === undefined) {
+					updates.cutspel_show_badge = true;
+				}
+
+				if (!Array.isArray(settings.cutspel_excluded_hosts)) {
+					updates.cutspel_excluded_hosts = Array.from(hostsLib.DEFAULT_EXCLUDED_HOSTS);
+				}
+
+				if (!Array.isArray(settings.cutspel_ignored_words)) {
+					updates.cutspel_ignored_words = [];
+				}
+
+				if (Object.keys(updates).length > 0) {
+					await chromeApi.storage.local.set(updates);
+				}
+
+				// Remove obsolete v1.0 / v1.1 keys (including 119 KB cutspel_words)
+				await chromeApi.storage.local.remove([
+					"cutspel_words",
 					"cutspel_runmode",
-					"cutspel_show_badge",
-					"cutspel_excluded_hosts",
-					"cutspel_ignored_words",
-				]),
-				chromeApi.permissions.contains(ALL_SITES),
-			]);
+					"cutspel_basic",
+				]);
 
-			const updates = {};
-
-			if (
-				settings.cutspel_mode !== "basic" &&
-				settings.cutspel_mode !== "intermediate" &&
-				settings.cutspel_mode !== "advanced"
-			) {
-				updates.cutspel_mode = settings.cutspel_basic === "-1" ? "advanced" : "basic";
+				// Seed cloud if cloud was empty (never overwrites newer cloud settings)
+				await reconcileCloudSync({ trigger: isFreshInstall ? "install" : "update" });
+			} finally {
+				suppressLocalSyncPush = false;
 			}
-
-			if (settings.cutspel_auto === undefined) {
-				const legacyOff =
-					typeof settings.cutspel_runmode === "string" &&
-					settings.cutspel_runmode.toUpperCase() === "OFF";
-				updates.cutspel_auto =
-					Boolean(details && details.reason === "update") && hasAllSites && !legacyOff;
-			}
-
-			if (settings.cutspel_show_badge === undefined) {
-				updates.cutspel_show_badge = true;
-			}
-
-			if (!Array.isArray(settings.cutspel_excluded_hosts)) {
-				updates.cutspel_excluded_hosts = Array.from(hostsLib.DEFAULT_EXCLUDED_HOSTS);
-			}
-
-			if (!Array.isArray(settings.cutspel_ignored_words)) {
-				updates.cutspel_ignored_words = [];
-			}
-
-			if (Object.keys(updates).length > 0) {
-				await chromeApi.storage.local.set(updates);
-			}
-
-			// Remove obsolete v1.0 / v1.1 keys (including 119 KB cutspel_words)
-			await chromeApi.storage.local.remove([
-				"cutspel_words",
-				"cutspel_runmode",
-				"cutspel_basic",
-			]);
-
-			// Seed storage.sync from local (without clobbering migrated local settings on update)
-			await reconcileCloudSync({ preferSync: false });
 
 			await configurePlatformAction();
 			await createContextMenu();
@@ -1072,7 +1130,9 @@ if (typeof importScripts === "function") {
 
 		function handleStorageChanged(changes, area) {
 			if (area === "sync") {
-				pullSyncChangesToLocal(changes);
+				if (SYNCED_KEYS.some((k) => k in changes) || SYNC_TS_KEY in changes) {
+					reconcileCloudSync({ trigger: "sync" });
+				}
 				return;
 			}
 			if (area !== "local") return;
@@ -1090,7 +1150,9 @@ if (typeof importScripts === "function") {
 				cachedShowBadge = changes.cutspel_show_badge.newValue !== false;
 				refreshAllBadgesFromSession();
 			}
-			pushLocalChangesToSync(changes);
+			if (!suppressLocalSyncPush && SYNCED_KEYS.some((k) => k in changes)) {
+				reconcileCloudSync({ trigger: "local" });
+			}
 		}
 
 		function handlePermissionsRemoved() {
@@ -1141,7 +1203,7 @@ if (typeof importScripts === "function") {
 			});
 
 			chromeApi.runtime.onStartup.addListener(async () => {
-				await reconcileCloudSync({ preferSync: true });
+				await reconcileCloudSync({ trigger: "startup" });
 				await configurePlatformAction();
 				await createContextMenu();
 				await syncAutoScript();

@@ -87,7 +87,7 @@ You can exclude specific domains (e.g. `google.*`, `docs.example.com`) from Auto
 
 ### Privacy
 
-**CutSpel** changes spelling locally inside your browser only. It does not collect, store, or transmit any of the pages you read; it stores your extension preferences locally (optionally mirrored via your browser's built-in `storage.sync` such as iCloud for Safari or Chrome Sync, while Automatic Mode stays per-device) and temporary per-tab active/count state in `storage.session` while the browser is running.
+**CutSpel** changes spelling locally inside your browser only. It does not collect, store, or transmit any of the pages you read; it stores your extension preferences locally (mirrored via Chrome Sync / Firefox Sync `storage.sync` where supported, while Safari stores preferences locally per device and Automatic Mode always stays per-device) and temporary per-tab active/count state in `storage.session` while the browser is running.
 
 ## Development, Testing & Distribution
 
@@ -96,7 +96,7 @@ The human-edited dictionary source lives in `cutspel.csv` (`traditional,cut,mode
 ```bash
 node scripts/build-words.mjs                                      # regenerate words.js from cutspel.csv
 node scripts/build-words.mjs --check                              # validate CSV & verify words.js is in sync
-node --test tests/*.test.mjs                                      # run all 41 unit & mock DOM/SW/Options/Safari tests
+node --test tests/*.test.mjs                                      # run all 42 unit & mock DOM/SW/Options/Safari tests
 node tests/benchmark.mjs                                          # run cold/warm & ReDoS benchmark
 node scripts/build-dist.mjs                                       # build dist/chrome/, dist/firefox/, dist/safari/ & sync Xcode
 npx web-ext lint --source-dir dist/firefox --warnings-as-errors   # lint Firefox AMO package

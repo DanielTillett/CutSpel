@@ -364,3 +364,125 @@ test("Safari Xcode project resources, platform manifests, playground assets, pri
 		assert.equal(iconBuf[25], 2, `${name} must have colorType 2 (RGB, no alpha)`);
 	}
 });
+
+test("Safari Companion App Script.js live playground renders cut text, switches tiers, handles custom input, and resets cleanly", async () => {
+	const appResDir = path.join(ROOT, "safari", "CutSpel", "Shared (App)", "Resources");
+
+	function makeDomNode(tag, id = "", dataset = {}, child = null) {
+		const listeners = new Map();
+		const attrs = new Map();
+		const node = {
+			tagName: tag.toUpperCase(),
+			id,
+			dataset: { ...dataset },
+			value: "",
+			title: "",
+			children: [],
+			_text: "",
+			get textContent() {
+				return this.children.length > 0
+					? this.children.map((c) => c.textContent).join("")
+					: this._text;
+			},
+			set textContent(v) {
+				this.children = [];
+				this._text = String(v);
+			},
+			appendChild(c) {
+				if (c && c.isFrag) this.children.push(...c.children);
+				else this.children.push(c);
+				return c;
+			},
+			setAttribute: (k, v) => attrs.set(k, String(v)),
+			getAttribute: (k) => attrs.get(k) ?? null,
+			querySelector: (sel) => (sel === "[data-count]" ? child : null),
+			focus() {},
+			addEventListener: (type, fn) => {
+				if (!listeners.has(type)) listeners.set(type, []);
+				listeners.get(type).push(fn);
+			},
+			dispatch: (type, ev = {}) => {
+				const e = { preventDefault() {}, ...ev };
+				for (const fn of listeners.get(type) || []) fn(e);
+			},
+		};
+		return node;
+	}
+
+	const inputEl = makeDomNode("textarea", "pg-input");
+	const outputEl = makeDomNode("output", "pg-output");
+	const statsEl = makeDomNode("span", "pg-stats");
+	const resetBtn = makeDomNode("button", "pg-reset");
+	const countEls = {
+		basic: makeDomNode("small"),
+		intermediate: makeDomNode("small"),
+		advanced: makeDomNode("small"),
+	};
+	const tierBtns = ["basic", "intermediate", "advanced"].map((m) =>
+		makeDomNode("button", `tier-${m}`, { mode: m }, countEls[m])
+	);
+	const byId = new Map([
+		["pg-input", inputEl],
+		["pg-output", outputEl],
+		["pg-stats", statsEl],
+		["pg-reset", resetBtn],
+	]);
+
+	const document = {
+		body: { classList: { add() {}, toggle() {}, remove() {} } },
+		getElementById: (id) => byId.get(id) || null,
+		querySelector: () => null,
+		querySelectorAll: (sel) => (sel === ".tier-btn[data-mode]" ? tierBtns : []),
+		createDocumentFragment: () => ({ isFrag: true, children: [], appendChild(c) { this.children.push(c); } }),
+		createElement: (tag) => makeDomNode(tag),
+		createTextNode: (txt) => ({ textContent: String(txt) }),
+	};
+
+	const ctx = {
+		document,
+		window: {},
+		URL,
+		Map,
+		Set,
+		Object,
+		Array,
+		Number,
+		Boolean,
+		String,
+		Math,
+		RegExp,
+	};
+	vm.createContext(ctx);
+	vm.runInContext(fs.readFileSync(path.join(appResDir, "words.js"), "utf8"), ctx);
+	vm.runInContext(fs.readFileSync(path.join(appResDir, "cutter.js"), "utf8"), ctx);
+	vm.runInContext(fs.readFileSync(path.join(appResDir, "Script.js"), "utf8"), ctx);
+
+	// Tier counts populated dynamically
+	assert.equal(countEls.basic.textContent, "859");
+	assert.equal(countEls.intermediate.textContent, "2,949");
+	assert.equal(countEls.advanced.textContent, "4,290");
+
+	// Initial Basic sample renders real <mark> cuts and preserves protected tokens
+	const basicMarks = outputEl.children.filter((c) => c.tagName === "MARK");
+	assert.ok(basicMarks.length > 0, "Companion playground must render <mark> elements");
+	assert.ok(outputEl.textContent.includes("Peple"), "Sample 'People' should cut to 'Peple'");
+	assert.ok(outputEl.textContent.includes("JavaScript"), "Mixed-case JavaScript stays untouched");
+	assert.ok(outputEl.textContent.includes("https://www.cutspel.com"), "URL stays untouched");
+	assert.ok(outputEl.textContent.includes("WHO"), "Short acronym WHO stays untouched");
+	assert.match(statsEl.textContent, /^\d+ words? cut · \d+ letters? saved$/);
+	const basicCutCount = Number(statsEl.textContent.match(/^(\d+)/)[1]);
+
+	// Switching to Advanced increases cut count
+	tierBtns[2].dispatch("click");
+	assert.equal(tierBtns[2].getAttribute("aria-checked"), "true");
+	const advCutCount = Number(statsEl.textContent.match(/^(\d+)/)[1]);
+	assert.ok(advCutCount > basicCutCount, `Advanced (${advCutCount}) should cut more than Basic (${basicCutCount})`);
+
+	// Typing custom input updates live, and Reset restores sample
+	inputEl.value = "People read through tough books.";
+	inputEl.dispatch("input");
+	assert.ok(outputEl.textContent.includes("Peple"));
+	assert.ok(outputEl.textContent.includes("thru"));
+	resetBtn.dispatch("click");
+	assert.ok(inputEl.value.includes("https://www.cutspel.com"));
+});

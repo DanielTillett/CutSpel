@@ -55,7 +55,7 @@ To run it from this repository instead, open `chrome://extensions`, turn on **De
 
 To build clean Chrome, Firefox (Gecko 140+ / Android 142+), and Safari (macOS + iOS) distribution packages, run `node scripts/build-dist.mjs` (outputs `dist/chrome/`, `dist/firefox/`, `dist/safari/`, and syncs the Safari Xcode project in `safari/CutSpel/`).
 
-For **Safari (macOS 13.3+ / Safari 16.4+ & iOS/iPadOS 17+)**, open `safari/CutSpel/CutSpel.xcodeproj` in Xcode, choose your Apple Development Team under Signing & Capabilities, and run the **CutSpel (macOS)** or **CutSpel (iOS)** scheme (or archive for App Store Connect). On macOS Safari, click the toolbar button (or press `⌥⇧C`) for instant cut/restore and right-click any page → **CutSpel** for mode switching, site exclusions, and Options & Playground. On iOS/iPadOS Safari, tapping CutSpel in the Safari extensions menu opens a touch-friendly popup with Cut/Restore, Basic/Intermediate/Advanced tiers, site exclusion, and Options & Playground.
+For **Safari (macOS 13.3+ / Safari 16.4+ & iOS/iPadOS 17+)**, open `safari/CutSpel/CutSpel.xcodeproj` in Xcode, choose your Apple Development Team under Signing & Capabilities, and run the **CutSpel (macOS)** or **CutSpel (iOS)** scheme (or archive for App Store Connect). The companion app includes a built-in **Try CutSpel Live** playground and Apple's `PrivacyInfo.xcprivacy` manifest. On macOS Safari, click the toolbar button (or press `⌥⇧C`) for instant cut/restore and right-click any page → **CutSpel** for mode switching, site exclusions, and Options & Playground. On iOS/iPadOS Safari, `CutSpel Extension (iOS)` declares a static touch-friendly popup with Cut/Restore, Basic/Intermediate/Advanced tiers, site exclusion, and Options & Playground.
 
 ## Using CutSpel
 
@@ -87,7 +87,7 @@ You can exclude specific domains (e.g. `google.*`, `docs.example.com`) from Auto
 
 ### Privacy
 
-**CutSpel** changes spelling locally inside your browser only. It does not collect, store, or transmit any of the pages you read; it stores only your extension settings in `chrome.storage.local` and temporary per-tab active/count state in `chrome.storage.session` while Chrome is running.
+**CutSpel** changes spelling locally inside your browser only. It does not collect, store, or transmit any of the pages you read; it stores your extension preferences locally (optionally mirrored via your browser's built-in `storage.sync` such as iCloud for Safari or Chrome Sync, while Automatic Mode stays per-device) and temporary per-tab active/count state in `storage.session` while the browser is running.
 
 ## Development, Testing & Distribution
 
@@ -96,7 +96,7 @@ The human-edited dictionary source lives in `cutspel.csv` (`traditional,cut,mode
 ```bash
 node scripts/build-words.mjs                                      # regenerate words.js from cutspel.csv
 node scripts/build-words.mjs --check                              # validate CSV & verify words.js is in sync
-node --test tests/*.test.mjs                                      # run all 40 unit & mock DOM/SW/Options/Safari tests
+node --test tests/*.test.mjs                                      # run all 41 unit & mock DOM/SW/Options/Safari tests
 node tests/benchmark.mjs                                          # run cold/warm & ReDoS benchmark
 node scripts/build-dist.mjs                                       # build dist/chrome/, dist/firefox/, dist/safari/ & sync Xcode
 npx web-ext lint --source-dir dist/firefox --warnings-as-errors   # lint Firefox AMO package

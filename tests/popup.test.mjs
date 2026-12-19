@@ -247,17 +247,21 @@ test("popup.js populates dynamic tier counts, queries active tab, updates live o
 	assert.equal(h.isClosed(), true);
 });
 
-test("Safari Xcode project resources, versions, deployment targets, entitlements, and iOS icon meet App Store requirements", async () => {
+test("Safari Xcode project resources, platform manifests, playground assets, privacy manifest, versions, targets, and iOS icons meet App Store requirements", async () => {
 	const { SAFARI_FILES, buildSafariManifest } = await import("../scripts/build-dist.mjs");
 	const chromeManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
-	const expectedSafariManifest = JSON.stringify(buildSafariManifest(chromeManifest), null, 4) + "\n";
+	const expectedMacManifest =
+		JSON.stringify(buildSafariManifest(chromeManifest, { platform: "macos" }), null, 4) + "\n";
+	const expectedIosManifest =
+		JSON.stringify(buildSafariManifest(chromeManifest, { platform: "ios" }), null, 4) + "\n";
 
-	const xcodeResourcesDir = path.join(ROOT, "safari", "CutSpel", "Shared (Extension)", "Resources");
-	const projectPath = path.join(ROOT, "safari", "CutSpel", "CutSpel.xcodeproj", "project.xcproj");
+	const safariRoot = path.join(ROOT, "safari", "CutSpel");
+	const xcodeResourcesDir = path.join(safariRoot, "Shared (Extension)", "Resources");
+	const projectPath = path.join(safariRoot, "CutSpel.xcodeproj", "project.xcproj");
 	const projectRaw = fs.readFileSync(projectPath, "utf8");
 
-	// Every Safari runtime file + manifest exists in Xcode Resources and matches source byte-for-byte
-	const expectedSet = new Set([...SAFARI_FILES, "manifest.json"]);
+	// Every shared Safari runtime file exists in Shared (Extension)/Resources and is in BOTH iOS & macOS extension targets
+	const expectedSharedSet = new Set(SAFARI_FILES);
 	for (const rel of SAFARI_FILES) {
 		const srcBuf = fs.readFileSync(path.join(ROOT, rel));
 		const dstBuf = fs.readFileSync(path.join(xcodeResourcesDir, rel));
@@ -280,13 +284,48 @@ test("Safari Xcode project resources, versions, deployment targets, entitlements
 			`${topEntry} missing CutSpel Extension (macOS) target membership`
 		);
 	}
+
+	// Platform-specific manifests (macOS 1-click toggle vs iOS static default_popup)
 	assert.equal(
-		fs.readFileSync(path.join(xcodeResourcesDir, "manifest.json"), "utf8"),
-		expectedSafariManifest,
-		"Xcode manifest.json out of sync with buildSafariManifest()"
+		fs.readFileSync(path.join(safariRoot, "macOS (Extension)", "Resources", "manifest.json"), "utf8"),
+		expectedMacManifest,
+		"macOS Extension manifest.json out of sync"
+	);
+	assert.equal(
+		fs.readFileSync(path.join(safariRoot, "iOS (Extension)", "Resources", "manifest.json"), "utf8"),
+		expectedIosManifest,
+		"iOS Extension manifest.json out of sync"
 	);
 
-	// No stale/unmanaged files inside Xcode Resources
+	// Companion App built-in Playground assets in sync
+	assert.deepEqual(
+		fs.readFileSync(path.join(safariRoot, "Shared (App)", "Resources", "words.js")),
+		fs.readFileSync(path.join(ROOT, "words.js"))
+	);
+	assert.deepEqual(
+		fs.readFileSync(path.join(safariRoot, "Shared (App)", "Resources", "cutter.js")),
+		fs.readFileSync(path.join(ROOT, "lib", "cutter.js"))
+	);
+
+	// Apple Privacy Manifest + ITSAppUsesNonExemptEncryption=false on both apps
+	const privacyRaw = fs.readFileSync(path.join(safariRoot, "Shared (App)", "PrivacyInfo.xcprivacy"), "utf8");
+	assert.match(privacyRaw, /<key>NSPrivacyTracking<\/key>\s*<false\/>/);
+	const privacyMatch = projectRaw.match(/"path":\s*"PrivacyInfo\.xcprivacy"[\s\S]*?"target-membership":\s*\[([\s\S]*?)\]/);
+	assert.ok(privacyMatch, "PrivacyInfo.xcprivacy missing from project.xcproj");
+	for (const target of [
+		"CutSpel (iOS)/resources",
+		"CutSpel (macOS)/resources",
+		"CutSpel Extension (iOS)/resources",
+		"CutSpel Extension (macOS)/resources",
+	]) {
+		assert.equal(privacyMatch[1].includes(target), true, `PrivacyInfo.xcprivacy missing ${target}`);
+	}
+	for (const appDir of ["macOS (App)", "iOS (App)"]) {
+		const plist = fs.readFileSync(path.join(safariRoot, appDir, "Info.plist"), "utf8");
+		assert.match(plist, /<key>ITSAppUsesNonExemptEncryption<\/key>\s*<false\/>/);
+	}
+
+	// No stale/unmanaged files inside Shared (Extension)/Resources
 	function walkRel(dir, base = "") {
 		const out = [];
 		for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -297,7 +336,7 @@ test("Safari Xcode project resources, versions, deployment targets, entitlements
 		return out;
 	}
 	const actualFiles = walkRel(xcodeResourcesDir);
-	assert.deepEqual(actualFiles.sort(), Array.from(expectedSet).sort());
+	assert.deepEqual(actualFiles.sort(), Array.from(expectedSharedSet).sort());
 
 	// Version alignment, deployment targets, and minimal macOS sandbox entitlements
 	const versions = [...projectRaw.matchAll(/"MARKETING_VERSION":\s*"([^"]+)"/g)].map((m) => m[1]);
@@ -312,19 +351,16 @@ test("Safari Xcode project resources, versions, deployment targets, entitlements
 	assert.equal(projectRaw.includes("ENABLE_OUTGOING_NETWORK_CONNECTIONS"), false);
 	assert.equal(projectRaw.includes("ENABLE_USER_SELECTED_FILES"), false);
 
-	// iOS 1024x1024 AppIcon must be RGB (colorType === 2, NO alpha channel — ITMS-90717)
-	const iconBuf = fs.readFileSync(
-		path.join(
-			ROOT,
-			"safari",
-			"CutSpel",
-			"Shared (App)",
-			"Assets.xcassets",
-			"AppIcon.appiconset",
-			"universal-icon-1024@1x.png"
-		)
-	);
-	assert.equal(iconBuf.readUInt32BE(16), 1024);
-	assert.equal(iconBuf.readUInt32BE(20), 1024);
-	assert.equal(iconBuf[25], 2, "iOS 1024px AppIcon PNG must have colorType 2 (RGB, no alpha)");
+	// All three iOS 1024x1024 AppIcons (Light, Dark, Tinted) must be 24-bit RGB (colorType === 2, NO alpha)
+	const iconDir = path.join(safariRoot, "Shared (App)", "Assets.xcassets", "AppIcon.appiconset");
+	for (const name of [
+		"universal-icon-1024@1x.png",
+		"universal-icon-dark-1024@1x.png",
+		"universal-icon-tinted-1024@1x.png",
+	]) {
+		const iconBuf = fs.readFileSync(path.join(iconDir, name));
+		assert.equal(iconBuf.readUInt32BE(16), 1024, `${name} width`);
+		assert.equal(iconBuf.readUInt32BE(20), 1024, `${name} height`);
+		assert.equal(iconBuf[25], 2, `${name} must have colorType 2 (RGB, no alpha)`);
+	}
 });

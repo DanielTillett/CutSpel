@@ -74,7 +74,7 @@ export function buildFirefoxManifest(chromeManifest) {
 
 export const SAFARI_FILES = [...RUNTIME_FILES, ...SAFARI_EXTRA_FILES];
 
-export function buildSafariManifest(chromeManifest) {
+export function buildSafariManifest(chromeManifest, { platform = "macos" } = {}) {
 	const sf = structuredClone(chromeManifest);
 	delete sf.minimum_chrome_version;
 	sf.browser_specific_settings = {
@@ -87,6 +87,12 @@ export function buildSafariManifest(chromeManifest) {
 			page: sf.options_page,
 		};
 		delete sf.options_page;
+	}
+	if (platform === "ios") {
+		sf.action = {
+			...(sf.action || {}),
+			default_popup: "popup.html",
+		};
 	}
 	return sf;
 }
@@ -109,7 +115,8 @@ function main() {
 	const manifestPath = path.join(ROOT, "manifest.json");
 	const chromeManifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
 	const firefoxManifest = buildFirefoxManifest(chromeManifest);
-	const safariManifest = buildSafariManifest(chromeManifest);
+	const safariMacManifest = buildSafariManifest(chromeManifest, { platform: "macos" });
+	const safariIosManifest = buildSafariManifest(chromeManifest, { platform: "ios" });
 
 	const chromeDir = path.join(DIST, "chrome");
 	const firefoxDir = path.join(DIST, "firefox");
@@ -132,18 +139,36 @@ function main() {
 	copyFiles(safariDir, SAFARI_FILES);
 	fs.writeFileSync(
 		path.join(safariDir, "manifest.json"),
-		JSON.stringify(safariManifest, null, 4) + "\n",
+		JSON.stringify(safariMacManifest, null, 4) + "\n",
 		"utf8"
 	);
 
-	const xcodeResourcesDir = path.join(ROOT, "safari", "CutSpel", "Shared (Extension)", "Resources");
+	const safariRoot = path.join(ROOT, "safari", "CutSpel");
+	const xcodeResourcesDir = path.join(safariRoot, "Shared (Extension)", "Resources");
 	if (fs.existsSync(path.dirname(xcodeResourcesDir))) {
 		copyFiles(xcodeResourcesDir, SAFARI_FILES);
+		// Platform-specific manifests: macOS uses 1-click action toggle; iOS declares static default_popup
+		const macExtRes = path.join(safariRoot, "macOS (Extension)", "Resources");
+		const iosExtRes = path.join(safariRoot, "iOS (Extension)", "Resources");
+		fs.mkdirSync(macExtRes, { recursive: true });
+		fs.mkdirSync(iosExtRes, { recursive: true });
 		fs.writeFileSync(
-			path.join(xcodeResourcesDir, "manifest.json"),
-			JSON.stringify(safariManifest, null, 4) + "\n",
+			path.join(macExtRes, "manifest.json"),
+			JSON.stringify(safariMacManifest, null, 4) + "\n",
 			"utf8"
 		);
+		fs.writeFileSync(
+			path.join(iosExtRes, "manifest.json"),
+			JSON.stringify(safariIosManifest, null, 4) + "\n",
+			"utf8"
+		);
+
+		// Sync zero-dependency dictionary & cutter into companion app for the built-in Playground
+		const appResDir = path.join(safariRoot, "Shared (App)", "Resources");
+		if (fs.existsSync(appResDir)) {
+			fs.copyFileSync(path.join(ROOT, "words.js"), path.join(appResDir, "words.js"));
+			fs.copyFileSync(path.join(ROOT, "lib", "cutter.js"), path.join(appResDir, "cutter.js"));
+		}
 	}
 
 	console.log(

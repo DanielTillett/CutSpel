@@ -7,6 +7,30 @@
       "platform" : "ios"
     },
     {
+      "size" : "1024x1024",
+      "appearances" : [
+        {
+          "appearance" : "luminosity",
+          "value" : "dark"
+        }
+      ],
+      "idiom" : "universal",
+      "filename" : "universal-icon-dark-1024@1x.png",
+      "platform" : "ios"
+    },
+    {
+      "size" : "1024x1024",
+      "appearances" : [
+        {
+          "appearance" : "luminosity",
+          "value" : "tinted"
+        }
+      ],
+      "idiom" : "universal",
+      "filename" : "universal-icon-tinted-1024@1x.png",
+      "platform" : "ios"
+    },
+    {
       "size" : "16x16",
       "idiom" : "mac",
       "filename" : "mac-icon-16@1x.png",

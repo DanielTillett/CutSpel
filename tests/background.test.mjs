@@ -10,6 +10,7 @@ const ROOT = path.resolve(__dirname, "..");
 
 function createMockChrome({
 	initialLocal = {},
+	initialSync = null,
 	hasAllSites = false,
 	failNextRegister = false,
 	restrictedTabs = new Set(),
@@ -17,6 +18,7 @@ function createMockChrome({
 	platformOs = "mac",
 } = {}) {
 	const local = { ...initialLocal };
+	const syncStore = initialSync ? { ...initialSync } : null;
 	const session = {};
 	const registeredScripts = new Map();
 	const actionState = new Map();
@@ -62,6 +64,22 @@ function createMockChrome({
 					}
 				},
 			},
+			...(syncStore
+				? {
+						sync: {
+							get: async (keys) => {
+								const out = {};
+								for (const k of Array.isArray(keys) ? keys : [keys]) {
+									if (k in syncStore) out[k] = syncStore[k];
+								}
+								return out;
+							},
+							set: async (obj) => {
+								Object.assign(syncStore, obj);
+							},
+						},
+				  }
+				: {}),
 			session: {
 				get: async (key) => {
 					if (key === null || key === undefined) {
@@ -189,6 +207,7 @@ function createMockChrome({
 	return {
 		chromeApi,
 		local,
+		syncStore,
 		session,
 		registeredScripts,
 		actionState,
@@ -483,16 +502,51 @@ test("Firefox fallback message.docId isolates navigations and late pagehide even
 	assert.deepEqual(structuredClone(actionState.get(55).icon), { 16: "ON16.png", 32: "ON32.png" });
 });
 
-test("buildSafariManifest emits Safari MV3 manifest with strict_min_version 16.4 and no unsupported keys", async () => {
+test("buildSafariManifest emits Safari MV3 manifests (macOS 1-click and iOS static default_popup) with strict_min_version 16.4", async () => {
 	const { buildSafariManifest } = await import("../scripts/build-dist.mjs");
 	const chromeManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
-	const sf = buildSafariManifest(chromeManifest);
+	const sfMac = buildSafariManifest(chromeManifest, { platform: "macos" });
+	const sfIos = buildSafariManifest(chromeManifest, { platform: "ios" });
 
-	assert.equal("minimum_chrome_version" in sf, false);
-	assert.equal("options_page" in sf, false);
-	assert.deepEqual(sf.options_ui, { page: "options.html" });
-	assert.deepEqual(sf.background, { service_worker: "background.js" });
-	assert.equal(sf.browser_specific_settings.safari.strict_min_version, "16.4");
+	assert.equal("minimum_chrome_version" in sfMac, false);
+	assert.equal("options_page" in sfMac, false);
+	assert.deepEqual(sfMac.options_ui, { page: "options.html" });
+	assert.deepEqual(sfMac.background, { service_worker: "background.js" });
+	assert.equal(sfMac.browser_specific_settings.safari.strict_min_version, "16.4");
+	assert.equal("default_popup" in sfMac.action, false);
+	assert.equal(sfIos.action.default_popup, "popup.html");
+});
+
+test("storage.sync restores preferences on second device install, syncs bidirectionally without loops, and keeps cutspel_auto device-local", async () => {
+	const { sw, local, syncStore } = loadSW({
+		initialSync: {
+			cutspel_mode: "intermediate",
+			cutspel_show_badge: false,
+			cutspel_excluded_hosts: ["google.*", "docs.example.com"],
+			cutspel_ignored_words: ["apple", "reading"],
+			cutspel_auto: true, // must NOT be pulled across devices!
+		},
+	});
+	await sw.handleInstalled({ reason: "install" });
+	assert.equal(local.cutspel_mode, "intermediate");
+	assert.equal(local.cutspel_show_badge, false);
+	assert.deepEqual(Array.from(local.cutspel_excluded_hosts), ["google.*", "docs.example.com"]);
+	assert.deepEqual(Array.from(local.cutspel_ignored_words), ["apple", "reading"]);
+	assert.equal(local.cutspel_auto, false);
+
+	// Local edit pushes to storage.sync
+	local.cutspel_mode = "advanced";
+	sw.handleStorageChanged({ cutspel_mode: { oldValue: "intermediate", newValue: "advanced" } }, "local");
+	await new Promise((r) => setTimeout(r, 15));
+	assert.equal(syncStore.cutspel_mode, "advanced");
+
+	// Remote sync edit pulls into storage.local
+	sw.handleStorageChanged(
+		{ cutspel_ignored_words: { oldValue: ["apple", "reading"], newValue: ["apple", "reading", "swift"] } },
+		"sync"
+	);
+	await new Promise((r) => setTimeout(r, 15));
+	assert.deepEqual(Array.from(local.cutspel_ignored_words), ["apple", "reading", "swift"]);
 });
 
 test("Safari runtime omits matchOriginAsFallback, exposes page/selection/link menu, handles iPadOS/missing APIs, and returns structured popup toggle errors", async () => {

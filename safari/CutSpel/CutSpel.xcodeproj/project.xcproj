@@ -61,7 +61,27 @@
                 "CutSpel (iOS)/resources",
                 "CutSpel (macOS)/resources",
               ],
+            }, {
+              "path": "words.js",
+              "target-membership": [
+                "CutSpel (iOS)/resources",
+                "CutSpel (macOS)/resources",
+              ],
+            }, {
+              "path": "cutter.js",
+              "target-membership": [
+                "CutSpel (iOS)/resources",
+                "CutSpel (macOS)/resources",
+              ],
             },
+          ],
+        }, {
+          "path": "PrivacyInfo.xcprivacy",
+          "target-membership": [
+            "CutSpel (iOS)/resources",
+            "CutSpel (macOS)/resources",
+            "CutSpel Extension (iOS)/resources",
+            "CutSpel Extension (macOS)/resources",
           ],
         },
       ],
@@ -130,12 +150,6 @@
               ],
             }, {
               "path": "Resources/ON16.png",
-              "target-membership": [
-                "CutSpel Extension (iOS)/resources",
-                "CutSpel Extension (macOS)/resources",
-              ],
-            }, {
-              "path": "Resources/manifest.json",
               "target-membership": [
                 "CutSpel Extension (iOS)/resources",
                 "CutSpel Extension (macOS)/resources",
@@ -259,12 +273,24 @@
       "path": "iOS (Extension)",
       "children": [
         { "path": "Info.plist" },
+        {
+          "path": "Resources/manifest.json",
+          "target-membership": [
+            "CutSpel Extension (iOS)/resources",
+          ],
+        },
       ],
     }, {
       "kind": "group",
       "path": "macOS (Extension)",
       "children": [
         { "path": "Info.plist" },
+        {
+          "path": "Resources/manifest.json",
+          "target-membership": [
+            "CutSpel Extension (macOS)/resources",
+          ],
+        },
       ],
     }, {
       "kind": "group",

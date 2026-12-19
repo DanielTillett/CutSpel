@@ -42,6 +42,12 @@ if (typeof importScripts === "function") {
 	const ICON_OFF = Object.freeze({ 16: "OFF16.png", 32: "OFF32.png" });
 	const SHARED_FILES = ["words.js", "lib/hosts.js", "lib/cutter.js", "content-script.js"];
 	const AUTO_FILES = [...SHARED_FILES, "auto-entry.js"];
+	const SYNCED_KEYS = Object.freeze([
+		"cutspel_mode",
+		"cutspel_show_badge",
+		"cutspel_excluded_hosts",
+		"cutspel_ignored_words",
+	]);
 	const BADGE_BG_COLOR = "#2e7d32";
 	const BADGE_TEXT_COLOR = "#ffffff";
 
@@ -83,6 +89,14 @@ if (typeof importScripts === "function") {
 		return true;
 	}
 
+	function valuesEqual(a, b) {
+		if (a === b) return true;
+		if (Array.isArray(a) && Array.isArray(b)) {
+			return arraysEqual(a, b);
+		}
+		return false;
+	}
+
 	function isSafariRuntime(chromeApi) {
 		try {
 			if (chromeApi && chromeApi.runtime && typeof chromeApi.runtime.getURL === "function") {
@@ -122,8 +136,132 @@ if (typeof importScripts === "function") {
 		const tabStates = new Map(); // tabId -> { topDocId, cut, source, frames: { [frameId]: { docId, count, updatedAt } } }
 		const tabQueues = new Map(); // tabId -> Promise
 		let syncQueue = Promise.resolve();
+		let cloudSyncQueue = Promise.resolve();
 		let cachedShowBadge = null;
 		let menuRefreshSeq = 0;
+
+		function enqueueCloudSync(task) {
+			const next = cloudSyncQueue.then(task, task);
+			cloudSyncQueue = next.then(() => {}, () => {});
+			return next;
+		}
+
+		function sanitizeSyncedValue(key, value) {
+			if (key === "cutspel_mode") {
+				return value === "basic" || value === "intermediate" || value === "advanced"
+					? value
+					: undefined;
+			}
+			if (key === "cutspel_show_badge") {
+				return typeof value === "boolean" ? value : undefined;
+			}
+			if (key === "cutspel_excluded_hosts") {
+				return Array.isArray(value) ? hostsLib.normalizeHostList(value) : undefined;
+			}
+			if (key === "cutspel_ignored_words") {
+				return Array.isArray(value)
+					? value.filter((w) => typeof w === "string" && w.trim().length > 0)
+					: undefined;
+			}
+			return undefined;
+		}
+
+		function reconcileCloudSync({ preferSync = true } = {}) {
+			if (!chromeApi.storage || !chromeApi.storage.sync) {
+				return Promise.resolve();
+			}
+			return enqueueCloudSync(async () => {
+				try {
+					const [localData, syncData] = await Promise.all([
+						chromeApi.storage.local.get(SYNCED_KEYS),
+						chromeApi.storage.sync.get(SYNCED_KEYS),
+					]);
+					const toLocal = {};
+					const toSync = {};
+
+					for (const key of SYNCED_KEYS) {
+						const syncVal = sanitizeSyncedValue(key, syncData && syncData[key]);
+						const localVal = sanitizeSyncedValue(key, localData && localData[key]);
+
+						if (syncVal !== undefined && (preferSync || localVal === undefined)) {
+							if (!valuesEqual(localVal, syncVal)) {
+								toLocal[key] = syncVal;
+							}
+						} else if (localVal !== undefined && !valuesEqual(syncVal, localVal)) {
+							toSync[key] = localVal;
+						}
+					}
+
+					if (Object.keys(toLocal).length > 0) {
+						await chromeApi.storage.local.set(toLocal);
+					}
+					if (Object.keys(toSync).length > 0) {
+						await chromeApi.storage.sync.set(toSync);
+					}
+				} catch {
+					// storage.sync unavailable or quota exceeded; local remains authoritative
+				}
+			});
+		}
+
+		function pushLocalChangesToSync(changes) {
+			if (!chromeApi.storage || !chromeApi.storage.sync) return Promise.resolve();
+			const candidate = {};
+			for (const key of SYNCED_KEYS) {
+				if (changes[key] && changes[key].newValue !== undefined) {
+					const clean = sanitizeSyncedValue(key, changes[key].newValue);
+					if (clean !== undefined) candidate[key] = clean;
+				}
+			}
+			const keys = Object.keys(candidate);
+			if (keys.length === 0) return Promise.resolve();
+
+			return enqueueCloudSync(async () => {
+				try {
+					const currentSync = await chromeApi.storage.sync.get(keys);
+					const toWrite = {};
+					for (const key of keys) {
+						if (!valuesEqual(currentSync && currentSync[key], candidate[key])) {
+							toWrite[key] = candidate[key];
+						}
+					}
+					if (Object.keys(toWrite).length > 0) {
+						await chromeApi.storage.sync.set(toWrite);
+					}
+				} catch {
+					// ignore sync write/quota errors
+				}
+			});
+		}
+
+		function pullSyncChangesToLocal(changes) {
+			const candidate = {};
+			for (const key of SYNCED_KEYS) {
+				if (changes[key] && changes[key].newValue !== undefined) {
+					const clean = sanitizeSyncedValue(key, changes[key].newValue);
+					if (clean !== undefined) candidate[key] = clean;
+				}
+			}
+			const keys = Object.keys(candidate);
+			if (keys.length === 0) return Promise.resolve();
+
+			return enqueueCloudSync(async () => {
+				try {
+					const currentLocal = await chromeApi.storage.local.get(keys);
+					const toWrite = {};
+					for (const key of keys) {
+						if (!valuesEqual(currentLocal && currentLocal[key], candidate[key])) {
+							toWrite[key] = candidate[key];
+						}
+					}
+					if (Object.keys(toWrite).length > 0) {
+						await chromeApi.storage.local.set(toWrite);
+					}
+				} catch {
+					// ignore local write errors
+				}
+			});
+		}
 
 		function enqueueTab(tabId, task) {
 			const prev = tabQueues.get(tabId) || Promise.resolve();
@@ -838,6 +976,12 @@ if (typeof importScripts === "function") {
 		}
 
 		async function handleInstalled(details) {
+			const isFreshInstall = Boolean(details && details.reason === "install");
+			if (isFreshInstall) {
+				// On a fresh install on a second device (e.g. iPhone after Mac), restore synced preferences first
+				await reconcileCloudSync({ preferSync: true });
+			}
+
 			const [settings, hasAllSites] = await Promise.all([
 				chromeApi.storage.local.get([
 					"cutspel_mode",
@@ -892,6 +1036,9 @@ if (typeof importScripts === "function") {
 				"cutspel_basic",
 			]);
 
+			// Seed storage.sync from local (without clobbering migrated local settings on update)
+			await reconcileCloudSync({ preferSync: false });
+
 			await configurePlatformAction();
 			await createContextMenu();
 			await syncAutoScript();
@@ -924,6 +1071,10 @@ if (typeof importScripts === "function") {
 		}
 
 		function handleStorageChanged(changes, area) {
+			if (area === "sync") {
+				pullSyncChangesToLocal(changes);
+				return;
+			}
 			if (area !== "local") return;
 
 			if (changes.cutspel_auto || changes.cutspel_excluded_hosts) {
@@ -939,6 +1090,7 @@ if (typeof importScripts === "function") {
 				cachedShowBadge = changes.cutspel_show_badge.newValue !== false;
 				refreshAllBadgesFromSession();
 			}
+			pushLocalChangesToSync(changes);
 		}
 
 		function handlePermissionsRemoved() {
@@ -989,6 +1141,7 @@ if (typeof importScripts === "function") {
 			});
 
 			chromeApi.runtime.onStartup.addListener(async () => {
+				await reconcileCloudSync({ preferSync: true });
 				await configurePlatformAction();
 				await createContextMenu();
 				await syncAutoScript();
@@ -1106,6 +1259,7 @@ if (typeof importScripts === "function") {
 		return {
 			wireListeners,
 			configurePlatformAction,
+			reconcileCloudSync,
 			syncAutoScript,
 			handleInstalled,
 			handleActionClick,

@@ -6,29 +6,67 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>CutSpel for Safari</title>
     <link rel="stylesheet" href="../Style.css">
+    <script src="../words.js" defer></script>
+    <script src="../cutter.js" defer></script>
     <script src="../Script.js" defer></script>
 </head>
 <body>
-    <img class="app-icon" src="../Icon.png" width="96" height="96" alt="CutSpel Icon">
-    <h1>CutSpel</h1>
-    <p class="subtitle">English spelling reform in Safari — 100% local and private.</p>
+    <main class="shell">
+        <header class="hero">
+            <img class="app-icon" src="../Icon.png" width="76" height="76" alt="CutSpel Icon">
+            <div>
+                <h1>CutSpel</h1>
+                <p class="subtitle">English spelling reform in Safari — 100% local and private.</p>
+            </div>
+        </header>
 
-    <div class="platform-ios card">
-        <p><strong>Enable CutSpel on iPhone &amp; iPad:</strong></p>
-        <ol>
-            <li>Open <strong>Settings → Apps → Safari → Extensions</strong> (or <strong>Settings → Safari → Extensions</strong>).</li>
-            <li>Turn on <strong>CutSpel</strong> and allow access to websites you want to cut.</li>
-            <li>In Safari, tap the extensions button in the address bar and choose <strong>CutSpel</strong> to cut/restore, switch Basic/Intermediate/Advanced modes, or open Options &amp; Playground.</li>
-        </ol>
-    </div>
+        <section class="platform-ios card" aria-label="iOS setup">
+            <h2>Enable CutSpel in Safari</h2>
+            <ol>
+                <li>Open <strong>Settings → Apps → Safari → Extensions</strong> (or <strong>Settings → Safari → Extensions</strong>).</li>
+                <li>Turn on <strong>CutSpel</strong> and allow access to the websites you want to cut.</li>
+                <li>In Safari, tap the extensions button in the address bar and choose <strong>CutSpel</strong> to cut/restore, switch tiers, or open Options.</li>
+            </ol>
+        </section>
 
-    <div class="platform-mac card">
-        <p class="platform-mac state-unknown">You can turn on CutSpel’s extension in Safari Extensions preferences.</p>
-        <p class="platform-mac state-on">CutSpel’s extension is currently on. You can turn it off in Safari Extensions preferences.</p>
-        <p class="platform-mac state-off">CutSpel’s extension is currently off. You can turn it on in Safari Extensions preferences.</p>
-        <p class="hint">Click the CutSpel toolbar button (or press <strong>⌥⇧C</strong>) to cut or restore any page. Right-click any page and choose <strong>CutSpel</strong> to switch modes, exclude a site, or open Options &amp; Playground.</p>
-    </div>
+        <section class="platform-mac card" aria-label="macOS setup">
+            <p class="platform-mac state-unknown status-line">You can turn on CutSpel’s extension in Safari Extensions preferences.</p>
+            <p class="platform-mac state-on status-line">CutSpel’s extension is currently on. You can turn it off in Safari Extensions preferences.</p>
+            <p class="platform-mac state-off status-line">CutSpel’s extension is currently off. You can turn it on in Safari Extensions preferences.</p>
+            <p class="hint">Click the CutSpel toolbar button (or press <strong>⌥⇧C</strong>) to cut or restore any page. Right-click any page and choose <strong>CutSpel</strong> to switch modes, exclude a site, or open Options &amp; Playground.</p>
+            <button type="button" class="platform-mac open-preferences">Quit and Open Safari Extensions Preferences…</button>
+        </section>
 
-    <button class="platform-mac open-preferences">Quit and Open Safari Extensions Preferences…</button>
+        <section class="card playground" aria-labelledby="pg-heading">
+            <div class="pg-header">
+                <h2 id="pg-heading">Try CutSpel Live</h2>
+                <span id="pg-stats" class="stats-pill" aria-live="polite">0 words cut</span>
+            </div>
+
+            <div class="tier-group" role="radiogroup" aria-label="Spelling tier">
+                <button type="button" class="tier-btn" role="radio" aria-checked="true" tabindex="0" data-mode="basic">
+                    <span>Basic</span>
+                    <small data-count="basic"></small>
+                </button>
+                <button type="button" class="tier-btn" role="radio" aria-checked="false" aria-label="Intermediate" tabindex="-1" data-mode="intermediate">
+                    <span>Interm.</span>
+                    <small data-count="intermediate"></small>
+                </button>
+                <button type="button" class="tier-btn" role="radio" aria-checked="false" tabindex="-1" data-mode="advanced">
+                    <span>Advanced</span>
+                    <small data-count="advanced"></small>
+                </button>
+            </div>
+
+            <label class="field-label" for="pg-input">Traditional English (edit or paste text)</label>
+            <textarea id="pg-input" class="pg-input" rows="4" spellcheck="false"></textarea>
+
+            <div class="output-header">
+                <span id="pg-output-label" class="field-label">Cut Spelling preview</span>
+                <button type="button" id="pg-reset" class="reset-btn">Reset sample</button>
+            </div>
+            <output id="pg-output" class="pg-output" for="pg-input" aria-labelledby="pg-output-label"></output>
+        </section>
+    </main>
 </body>
 </html>

@@ -1,0 +1,52 @@
+{
+    "manifest_version": 3,
+    "name": "CutSpel",
+    "short_name": "CutSpel",
+    "icons": {
+        "16": "icon16.png",
+        "32": "icon32.png",
+        "48": "icon48.png",
+        "128": "icon128.png"
+    },
+    "permissions": [
+        "storage",
+        "activeTab",
+        "scripting",
+        "contextMenus"
+    ],
+    "optional_host_permissions": [
+        "<all_urls>"
+    ],
+    "description": "English spelling reform in your browser!",
+    "version": "1.2.0",
+    "author": "Daniel Tillett",
+    "homepage_url": "https://www.cutspel.com",
+    "background": {
+        "service_worker": "background.js"
+    },
+    "action": {
+        "default_title": "CutSpel: click to cut this page",
+        "default_icon": {
+            "16": "OFF16.png",
+            "32": "OFF32.png"
+        },
+        "default_popup": "popup.html"
+    },
+    "commands": {
+        "_execute_action": {
+            "suggested_key": {
+                "default": "Alt+Shift+C",
+                "mac": "Alt+Shift+C"
+            },
+            "description": "Cut or restore the current page"
+        }
+    },
+    "browser_specific_settings": {
+        "safari": {
+            "strict_min_version": "16.4"
+        }
+    },
+    "options_ui": {
+        "page": "options.html"
+    }
+}

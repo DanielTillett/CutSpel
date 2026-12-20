@@ -104,3 +104,7 @@ node tests/e2e-chrome.mjs                                         # run real-Chr
 ```
 
 See [tradition_spelling.md](tradition_spelling.md) for a side-by-side comparison of Traditional Spelling vs Basic, Intermediate, and Advanced modes.
+
+## License
+
+CutSpel is released under the [MIT License](LICENSE). Copyright (c) 2026 Nucleics Pty Ltd.

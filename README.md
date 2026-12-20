@@ -96,7 +96,7 @@ The human-edited dictionary source lives in `cutspel.csv` (`traditional,cut,mode
 ```bash
 node scripts/build-words.mjs                                      # regenerate words.js from cutspel.csv
 node scripts/build-words.mjs --check                              # validate CSV & verify words.js is in sync
-node --test tests/*.test.mjs                                      # run all 45 unit & mock DOM/SW/Options/Safari tests
+node --test tests/*.test.mjs                                      # run all 46 unit & mock DOM/SW/Options/Safari tests
 node tests/benchmark.mjs                                          # run cold/warm & ReDoS benchmark
 node scripts/build-dist.mjs                                       # build dist/ folders + store zips + build-info.json & sync Xcode
 npx web-ext lint --source-dir dist/firefox --warnings-as-errors   # lint Firefox AMO package

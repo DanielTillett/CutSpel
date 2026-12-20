@@ -9,7 +9,24 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 
 // Minimal deterministic DOM + ShadowRoot + TreeWalker + MutationObserver harness for Node tests
-function createMockDom({ hostname = "example.com", htmlLang = "en" } = {}) {
+// Deterministic test clock for the content script's TIME_SLICE_MS work slicing. Frozen by default, so a
+// test's whole DOM is processed in one synchronous slice on any machine (a real clock made results depend
+// on runner speed: a slow first slice deferred the remaining nodes to setTimeout and failed sync asserts).
+// Set clock.tick > 0 to advance time on every now() call and force the yielding path.
+function createTestClock() {
+	const clock = {
+		t: 0,
+		tick: 0,
+		now() {
+			const value = clock.t;
+			clock.t += clock.tick;
+			return value;
+		},
+	};
+	return clock;
+}
+
+function createMockDom({ hostname = "example.com", htmlLang = "en", clock = createTestClock() } = {}) {
 	class MockNode {
 		constructor(nodeType) {
 			this.nodeType = nodeType;
@@ -230,7 +247,7 @@ function createMockDom({ hostname = "example.com", htmlLang = "en" } = {}) {
 	const win = {
 		location: { hostname, ancestorOrigins: [] },
 		MutationObserver: MockMutationObserver,
-		performance: { now: () => Date.now() },
+		performance: { now: () => clock.now() },
 		addEventListener(type, fn) {
 			if (!winListeners.has(type)) winListeners.set(type, new Set());
 			winListeners.get(type).add(fn);
@@ -291,6 +308,7 @@ function createMockDom({ hostname = "example.com", htmlLang = "en" } = {}) {
 	return {
 		doc,
 		win,
+		clock,
 		chromeApi,
 		observers,
 		sentMessages,
@@ -382,6 +400,46 @@ test("skips code, pre, svg (lowercase), notranslate, translate=no, editable, and
 	controller.setEnabled(false, "manual");
 	assert.equal(proseText.nodeValue, "The people are reading.");
 	assert.equal(enInnerText.nodeValue, "people");
+});
+
+test("yields work in time slices on slow machines and still cuts every node, including nested lang=en", async () => {
+	const { controller, doc, clock } = loadController();
+	const texts = [];
+	for (let i = 0; i < 6; i++) {
+		const p = doc.createElement("P");
+		const t = doc.createTextNode("people");
+		p.appendChild(t);
+		doc.body.appendChild(p);
+		texts.push(t);
+	}
+	const fr = doc.createElement("DIV");
+	fr.lang = "fr";
+	const enInner = doc.createElement("SPAN");
+	enInner.lang = "en";
+	const enInnerText = doc.createTextNode("people");
+	enInner.appendChild(enInnerText);
+	fr.appendChild(enInner);
+	doc.body.appendChild(fr);
+	texts.push(enInnerText);
+
+	clock.tick = 10; // every node exceeds the 6 ms slice, as on a slow or cold CI runner
+	controller.setEnabled(true, "manual", "basic");
+	assert.ok(
+		texts.some((t) => t.nodeValue === "people"),
+		"work should be deferred to later slices when the time budget is exceeded"
+	);
+
+	for (let i = 0; i < 100 && texts.some((t) => t.nodeValue !== "peple"); i++) {
+		await new Promise((r) => setTimeout(r, 0));
+	}
+	assert.deepEqual(
+		texts.map((t) => t.nodeValue),
+		texts.map(() => "peple")
+	);
+
+	clock.tick = 0;
+	controller.setEnabled(false, "manual");
+	assert.ok(texts.every((t) => t.nodeValue === "people"));
 });
 
 test("strictly prevents double-cutting chained words on re-walks and streamed appends", async () => {
